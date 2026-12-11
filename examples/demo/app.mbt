@@ -420,7 +420,7 @@ pub fn App::open_inspector(self : App) -> Unit {
     .title("Inspector")
     .size(380, 660)
     .min_size(300, 400)
-    .kind("floating")
+    .kind(@gpui.WindowKind::Floating)
     .tag("inspector"),
   )
   self.windows_note = "inspector opened"
@@ -434,7 +434,7 @@ pub fn App::open_palette(self : App) -> Unit {
     .title("Palette")
     .size(300, 240)
     .resizable(false)
-    .kind("popup")
+    .kind(@gpui.WindowKind::Popup)
     .tag("palette"),
   )
   self.windows_note = "palette opened"

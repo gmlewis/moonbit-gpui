@@ -74,7 +74,11 @@ pub fn slider(
     .h(24)
     .w_full()
     .relative()
-    .on_mouse_window("mouseDown,mouseMove,mouseUp")
+    .on_mouse_window([
+      @gpui.MouseWindowKind::MouseDown,
+      @gpui.MouseWindowKind::MouseMove,
+      @gpui.MouseWindowKind::MouseUp,
+    ])
     .on("mouseWindow", fn(event) {
       let percent = if event.box_w <= 0.0 {
         clamped
@@ -160,7 +164,11 @@ pub fn custom_scrollbar(
   .rounded(4)
   .bg(p.line)
   .cursor_pointer()
-  .on_mouse_window("mouseDown,mouseMove,mouseUp")
+  .on_mouse_window([
+    @gpui.MouseWindowKind::MouseDown,
+    @gpui.MouseWindowKind::MouseMove,
+    @gpui.MouseWindowKind::MouseUp,
+  ])
   .on("mouseWindow", fn(event) {
     let fraction = if event.box_h <= 0.0 { 0.0 } else { event.y / event.box_h }
     let fraction = if fraction < 0.0 {
@@ -231,7 +239,7 @@ pub fn tooltip(
           .py(6)
           .rounded(7)
           .bg(p.ink)
-          .shadow("md")
+          .shadow(@gpui.Shadow::Md)
           .child(@gpui.text_view(tip).text_size(11).text_color(p.surface)),
           bounds.x,
           bounds.y + bounds.height + 6.0,

@@ -20,6 +20,8 @@ pub struct Node {
   mut data : @json.Json
   mut style : Style
   mut drag : @json.Json
+  mut capture_bounds : Bool
+  mut mouse_window : Array[String]
   events : Array[(String, (Event) -> Unit)]
   children : Array[Node]
 }
@@ -36,6 +38,8 @@ pub fn el(tag : String) -> Node {
     data: @json.Json::null(),
     style: Style::new(),
     drag: @json.Json::null(),
+    capture_bounds: false,
+    mouse_window: [],
     events: [],
     children: [],
   }
@@ -53,6 +57,8 @@ pub fn text(value : String) -> Node {
     data: @json.Json::null(),
     style: Style::new(),
     drag: @json.Json::null(),
+    capture_bounds: false,
+    mouse_window: [],
     events: [],
     children: [],
   }
@@ -95,6 +101,8 @@ pub fn input(
     data: @json.Json::null(),
     style: Style::new(),
     drag: @json.Json::null(),
+    capture_bounds: false,
+    mouse_window: [],
     events: [],
     children: [],
   }
@@ -128,6 +136,8 @@ pub fn editor(
     data: @json.Json::null(),
     style: Style::new(),
     drag: @json.Json::null(),
+    capture_bounds: false,
+    mouse_window: [],
     events: [],
     children: [],
   }
@@ -258,21 +268,14 @@ pub fn text_runs(runs : Array[TextSpan]) -> Node {
 
 ///|
 /// Tracks the mouse on the whole window while the pointer is over this node.
-/// `kinds` is a comma-separated subset of `mouseDown,mouseMove,mouseUp`.
 /// Each event is a `mouseWindow` event whose `x`/`y` are relative to the node
 /// and whose `w`/`h` are its measured size, so drags keep working when the
 /// pointer leaves the node.
-pub fn Node::on_mouse_window(self : Node, kinds : String) -> Node {
-  let items = []
-  for kind in kinds.split(",") {
-    items.push(@json.Json::string(kind.trim().to_owned()))
-  }
-  let fields = match self.data {
-    @json.Json::Object(fields) => fields
-    _ => Map([])
-  }
-  fields.set("mouseWindow", @json.Json::array(items))
-  self.data = @json.Json::object(fields)
+pub fn Node::on_mouse_window(
+  self : Node,
+  kinds : Array[MouseWindowKind],
+) -> Node {
+  self.mouse_window = kinds.map(fn(kind) { kind.as_str() })
   self
 }
 
@@ -280,12 +283,7 @@ pub fn Node::on_mouse_window(self : Node, kinds : String) -> Node {
 /// Records this node's measured bounds each frame. Read them with
 /// `node_bounds` to anchor tooltips and popovers to real geometry.
 pub fn Node::capture_bounds(self : Node) -> Node {
-  let fields = match self.data {
-    @json.Json::Object(fields) => fields
-    _ => Map([])
-  }
-  fields.set("captureBounds", @json.Json::boolean(true))
-  self.data = @json.Json::object(fields)
+  self.capture_bounds = true
   self
 }
 
@@ -305,7 +303,7 @@ pub fn anchored(
   child : Node,
   x : Double,
   y : Double,
-  corner~ : String = "topLeft",
+  corner~ : Anchor = Anchor::TopLeft,
   offset_x~ : Double = 0.0,
   offset_y~ : Double = 0.0,
   snap~ : Bool = true,
@@ -316,7 +314,7 @@ pub fn anchored(
     [
       ("x", @json.Json::number(x)),
       ("y", @json.Json::number(y)),
-      ("corner", @json.Json::string(corner)),
+      ("corner", @json.Json::string(corner.as_str())),
       ("offsetX", @json.Json::number(offset_x)),
       ("offsetY", @json.Json::number(offset_y)),
       ("snap", @json.Json::boolean(snap)),
@@ -654,6 +652,32 @@ pub fn Node::on_mouse_up(self : Node, handler : (Event) -> Unit) -> Node {
 }
 
 ///|
+/// Handle a mouse press that lands outside this node (e.g. click-away to
+/// dismiss a popover). Fires for any button.
+pub fn Node::on_mouse_down_out(self : Node, handler : (Event) -> Unit) -> Node {
+  self.on("mouseDownOut", handler)
+}
+
+///|
+/// Handle a mouse release that lands outside this node (any button), for
+/// example to end a drag that started inside the node.
+pub fn Node::on_mouse_up_out(self : Node, handler : (Event) -> Unit) -> Node {
+  self.on("mouseUpOut", handler)
+}
+
+///|
+/// Handle the pointer leaving the node's bounds.
+pub fn Node::on_mouse_exit(self : Node, handler : (Event) -> Unit) -> Node {
+  self.on("mouseExit", handler)
+}
+
+///|
+/// Handle a click with a non-primary button (middle or right).
+pub fn Node::on_aux_click(self : Node, handler : (Event) -> Unit) -> Node {
+  self.on("auxClick", handler)
+}
+
+///|
 /// A mouse-move handler.
 pub fn Node::on_mouse_move(self : Node, handler : (Event) -> Unit) -> Node {
   self.on("mouseMove", handler)
@@ -829,6 +853,20 @@ pub fn Node::mb(self : Node, value : Int32) -> Node {
 }
 
 ///|
+/// Right margin.
+pub fn Node::margin_right(self : Node, value : Int32) -> Node {
+  self.style.margin_right(value)
+  self
+}
+
+///|
+/// Left margin.
+pub fn Node::margin_left(self : Node, value : Int32) -> Node {
+  self.style.margin_left(value)
+  self
+}
+
+///|
 /// Sets the child gap.
 pub fn Node::gap(self : Node, value : Int32) -> Node {
   self.style.gap(value)
@@ -955,9 +993,30 @@ pub fn Node::flex_col(self : Node) -> Node {
 }
 
 ///|
-/// Wraps flex children.
+/// Wraps flex children onto new lines.
 pub fn Node::flex_wrap(self : Node) -> Node {
   self.style.flex_wrap()
+  self
+}
+
+///|
+/// Wraps flex children in reverse order.
+pub fn Node::flex_wrap_reverse(self : Node) -> Node {
+  self.style.flex_wrap_reverse()
+  self
+}
+
+///|
+/// Lays children out in a row, right to left.
+pub fn Node::flex_row_reverse(self : Node) -> Node {
+  self.style.flex_row_reverse()
+  self
+}
+
+///|
+/// Lays children out in a column, bottom to top.
+pub fn Node::flex_col_reverse(self : Node) -> Node {
+  self.style.flex_col_reverse()
   self
 }
 
@@ -969,9 +1028,23 @@ pub fn Node::grid(self : Node, columns : Int32) -> Node {
 }
 
 ///|
-/// Aligns this element inside its parent (`start`, `center`, `end`, `stretch`).
-pub fn Node::align_self(self : Node, value : String) -> Node {
+/// Aligns this element inside its parent on the cross axis.
+pub fn Node::align_self(self : Node, value : AlignItems) -> Node {
   self.style.align_self(value)
+  self
+}
+
+///|
+/// Aligns all children on the cross axis.
+pub fn Node::align_items(self : Node, value : AlignItems) -> Node {
+  self.style.align_items(value)
+  self
+}
+
+///|
+/// Distributes children along the cross axis of a multi-line container.
+pub fn Node::align_content(self : Node, value : AlignContent) -> Node {
+  self.style.align_content(value)
   self
 }
 
@@ -979,6 +1052,27 @@ pub fn Node::align_self(self : Node, value : String) -> Node {
 /// Preferred aspect ratio (width / height).
 pub fn Node::aspect_ratio(self : Node, value : Double) -> Node {
   self.style.aspect_ratio(value)
+  self
+}
+
+///|
+/// A square aspect ratio (1:1).
+pub fn Node::aspect_square(self : Node) -> Node {
+  self.style.aspect_ratio(1.0)
+  self
+}
+
+///|
+/// Places the item starting at this 1-based column line.
+pub fn Node::col_start(self : Node, line : Int32) -> Node {
+  self.style.col_start(line)
+  self
+}
+
+///|
+/// Places the item starting at this 1-based row line.
+pub fn Node::row_start(self : Node, line : Int32) -> Node {
+  self.style.row_start(line)
   self
 }
 
@@ -1011,6 +1105,13 @@ pub fn Node::items_stretch(self : Node) -> Node {
 }
 
 ///|
+/// Aligns children on their text baseline.
+pub fn Node::items_baseline(self : Node) -> Node {
+  self.style.items_baseline()
+  self
+}
+
+///|
 /// Centers children on the main axis.
 pub fn Node::justify_center(self : Node) -> Node {
   self.style.justify_center()
@@ -1035,6 +1136,27 @@ pub fn Node::justify_end(self : Node) -> Node {
 /// Spreads children between the ends.
 pub fn Node::justify_between(self : Node) -> Node {
   self.style.justify_between()
+  self
+}
+
+///|
+/// Centers children along the main axis with equal space around them.
+pub fn Node::justify_around(self : Node) -> Node {
+  self.style.justify_around()
+  self
+}
+
+///|
+/// Distributes children along the main axis with strictly equal spacing.
+pub fn Node::justify_evenly(self : Node) -> Node {
+  self.style.justify_evenly()
+  self
+}
+
+///|
+/// Sets how space is distributed along the main axis.
+pub fn Node::justify_content(self : Node, value : AlignContent) -> Node {
+  self.style.justify_content(value)
   self
 }
 
@@ -1082,7 +1204,7 @@ pub fn Node::rounded(self : Node, radius : Int32) -> Node {
 
 ///|
 /// A shadow preset.
-pub fn Node::shadow(self : Node, preset : String) -> Node {
+pub fn Node::shadow(self : Node, preset : Shadow) -> Node {
   self.style.shadow(preset)
   self
 }
@@ -1112,6 +1234,76 @@ pub fn Node::overflow_x_scroll(self : Node) -> Node {
 /// Clips overflow.
 pub fn Node::overflow_hidden(self : Node) -> Node {
   self.style.overflow_hidden()
+  self
+}
+
+///|
+/// Clips overflow without a scroll container.
+pub fn Node::overflow_clip(self : Node) -> Node {
+  self.style.overflow_clip()
+  self
+}
+
+///|
+/// Hides the node entirely, including its layout space.
+pub fn Node::display_none(self : Node) -> Node {
+  self.style.display_none()
+  self
+}
+
+///|
+/// Lays the node out as a block box.
+pub fn Node::display_block(self : Node) -> Node {
+  self.style.display_block()
+  self
+}
+
+///|
+/// Lays the node out as a flex container.
+pub fn Node::display_flex(self : Node) -> Node {
+  self.style.display_flex()
+  self
+}
+
+///|
+/// Lays the node out as a grid container.
+pub fn Node::display_grid(self : Node) -> Node {
+  self.style.display_grid()
+  self
+}
+
+///|
+/// Invisible but still occupies layout space (gpui `visibility`).
+pub fn Node::visibility_hidden(self : Node) -> Node {
+  self.style.visibility_hidden()
+  self
+}
+
+///|
+/// Restores visibility after `visibility_hidden`.
+pub fn Node::visibility_visible(self : Node) -> Node {
+  self.style.visibility_visible()
+  self
+}
+
+///|
+/// Width reserved for scrollbars on scroll containers, in pixels.
+pub fn Node::scrollbar_width(self : Node, width : Int32) -> Node {
+  self.style.scrollbar_width(width)
+  self
+}
+
+///|
+/// Restricts scrolling to the axis of the initiating gesture.
+pub fn Node::restrict_scroll_to_axis(self : Node, value~ : Bool = true) -> Node {
+  self.style.restrict_scroll_to_axis(value)
+  self
+}
+
+///|
+/// Allows simultaneous horizontal and vertical scrolling.
+pub fn Node::allow_concurrent_scroll(self : Node, value~ : Bool = true) -> Node {
+  self.style.allow_concurrent_scroll(value)
   self
 }
 
@@ -1193,9 +1385,44 @@ pub fn Node::text_right(self : Node) -> Node {
 }
 
 ///|
+/// Left-aligns text.
+pub fn Node::text_left(self : Node) -> Node {
+  self.style.text_left()
+  self
+}
+
+///|
+/// Aligns text with an explicit alignment.
+pub fn Node::text_align(self : Node, align : TextAlign) -> Node {
+  self.style.text_align(align)
+  self
+}
+
+///|
+/// Highlights the text with a background color.
+pub fn Node::text_background(self : Node, color : String) -> Node {
+  self.style.text_background(color)
+  self
+}
+
+///|
 /// Truncates text with an ellipsis.
 pub fn Node::ellipsis(self : Node) -> Node {
   self.style.ellipsis()
+  self
+}
+
+///|
+/// Truncates text with a leading ellipsis.
+pub fn Node::ellipsis_start(self : Node) -> Node {
+  self.style.ellipsis_start()
+  self
+}
+
+///|
+/// Truncates the middle of the text with an ellipsis.
+pub fn Node::ellipsis_middle(self : Node) -> Node {
+  self.style.ellipsis_middle()
   self
 }
 
@@ -1252,6 +1479,18 @@ pub fn Node::focus_ring(
 }
 
 ///|
+/// Adds a property to the `focusVisibleStyle` refinement, applied while the
+/// node has platform-determined keyboard focus (`:focus-visible`).
+pub fn Node::focus_visible_style(
+  self : Node,
+  key : String,
+  value : @json.Json,
+) -> Node {
+  self.style.focus_visible_style(key, value)
+  self
+}
+
+///|
 /// A font family name.
 pub fn Node::font_family(self : Node, name : String) -> Node {
   self.style.font_family(name)
@@ -1294,8 +1533,8 @@ pub fn Node::disable_ligatures(self : Node) -> Node {
 }
 
 ///|
-/// A cursor style; see `Style::cursor`.
-pub fn Node::cursor(self : Node, kind : String) -> Node {
+/// Sets the cursor shown while hovering this node.
+pub fn Node::cursor(self : Node, kind : Cursor) -> Node {
   self.style.cursor(kind)
   self
 }
@@ -1332,7 +1571,7 @@ pub fn Node::bg_gradient(
   angle : Double,
   from_color : String,
   to_color : String,
-  color_space~ : String = "srgb",
+  color_space~ : ColorSpace = ColorSpace::Srgb,
 ) -> Node {
   self.style.bg_gradient(angle, from_color, to_color, color_space~)
   self
@@ -1345,7 +1584,7 @@ pub fn Node::animate_opacity(
   from : Double,
   to : Double,
   duration_ms~ : Int32 = 600,
-  easing~ : String = "easeOut",
+  easing~ : Easing = Easing::EaseOut,
 ) -> Node {
   self.style.animate_opacity(from, to, duration_ms, easing)
   self
@@ -1358,7 +1597,7 @@ pub fn Node::pulse_opacity(
   from : Double,
   to : Double,
   duration_ms~ : Int32 = 1200,
-  easing~ : String = "easeInOut",
+  easing~ : Easing = Easing::EaseInOut,
 ) -> Node {
   self.style.pulse_opacity(from, to, duration_ms, easing)
   self
@@ -1439,7 +1678,7 @@ pub fn Node::strikethrough_style(
 
 ///|
 /// `normal` or `nowrap`.
-pub fn Node::white_space(self : Node, value : String) -> Node {
+pub fn Node::white_space(self : Node, value : WhiteSpace) -> Node {
   self.style.white_space(value)
   self
 }
@@ -1490,14 +1729,17 @@ pub fn Node::to_json(
 ) -> @json.Json {
   let path = if self.named.is_empty() { path } else { self.named }
   match self.kind {
-    Text =>
-      @json.Json::object(
-        [
-          ("kind", @json.Json::string("text")),
-          ("value", @json.Json::string(self.value)),
-        ]
-        |> Map::from_array,
-      )
+    Text => {
+      let fields = [
+        ("kind", @json.Json::string("text")),
+        ("value", @json.Json::string(self.value)),
+        ("style", self.style.to_json()),
+      ]
+      if self.named != "" {
+        fields.push(("id", @json.Json::string(self.named)))
+      }
+      @json.Json::object(Map::from_array(fields))
+    }
     Input | Editor => {
       let kind_name = match self.kind {
         Editor => "editor"
@@ -1533,19 +1775,44 @@ pub fn Node::to_json(
         children.push(child.to_json(handlers, path + "." + index.to_string()))
         index = index + 1
       }
-      @json.Json::object(
-        [
-          ("kind", @json.Json::string("element")),
-          ("id", @json.Json::string(path)),
-          ("tag", @json.Json::string(self.tag)),
-          ("style", self.style.to_json()),
-          ("data", self.data),
-          ("drag", self.drag),
-          ("events", @json.Json::array(events)),
-          ("children", @json.Json::array(children)),
-        ]
-        |> Map::from_array,
-      )
+      let fields = [
+        ("kind", @json.Json::string("element")),
+        ("id", @json.Json::string(path)),
+        ("tag", @json.Json::string(self.tag)),
+        ("style", self.style.to_json()),
+        ("data", self.data),
+        ("drag", self.drag),
+        ("events", @json.Json::array(events)),
+        ("children", @json.Json::array(children)),
+      ]
+      if self.capture_bounds {
+        fields.push(("captureBounds", @json.Json::boolean(true)))
+      }
+      if !self.mouse_window.is_empty() {
+        fields.push(
+          (
+            "mouseWindow",
+            @json.Json::array(
+              self.mouse_window.map(fn(kind) { @json.Json::string(kind) }),
+            ),
+          ),
+        )
+      }
+      @json.Json::object(Map::from_array(fields))
     }
   }
+}
+
+///|
+/// How an `image` is fitted inside its box (`objectFit`).
+pub fn Node::object_fit(self : Node, fit : ObjectFit) -> Node {
+  self.style.object_fit(fit)
+  self
+}
+
+///|
+/// Renders an `image` in grayscale.
+pub fn Node::grayscale(self : Node, value : Bool) -> Node {
+  self.style.grayscale(value)
+  self
 }

@@ -11,6 +11,10 @@ let list_builders : Map[String, (Int32) -> Node] = Map([])
 
 ///|
 /// Window options for `run_with_options`.
+///
+/// All methods are builder-style and return the options for chaining.
+/// Enum-typed options (`titlebar`, `background`, `decorations`, `kind`) are
+/// checked at compile time; see the `Window*` and `Titlebar` types.
 pub struct RunOptions {
   mut title : String
   mut width : Int32
@@ -18,7 +22,7 @@ pub struct RunOptions {
   mut x : Int32
   mut y : Int32
   mut has_position : Bool
-  mut titlebar : String
+  mut titlebar : Titlebar
   mut focus : Bool
   mut show : Bool
   mut movable : Bool
@@ -26,11 +30,19 @@ pub struct RunOptions {
   mut minimizable : Bool
   mut min_width : Int32
   mut min_height : Int32
-  mut background : String
+  mut background : WindowBackground
   mut app_id : String
-  mut decorations : String
-  mut kind : String
+  mut decorations : WindowDecorations
+  mut kind : WindowKind
   mut tag : String
+  mut display_id : Int64?
+  mut traffic_light : (Double, Double)?
+  mut tabbing_identifier : String?
+  mut app_owns_titlebar_drag : Bool
+  mut use_display_p3 : Bool
+  mut inactive_frame_interval : Int32?
+  mut low_power_frame_interval : Int32?
+  mut thermal_frame_interval : Int32?
 }
 
 ///|
@@ -43,7 +55,7 @@ pub fn RunOptions::new() -> RunOptions {
     x: 0,
     y: 0,
     has_position: false,
-    titlebar: "normal",
+    titlebar: Titlebar::Normal,
     focus: true,
     show: true,
     movable: true,
@@ -51,11 +63,19 @@ pub fn RunOptions::new() -> RunOptions {
     minimizable: true,
     min_width: 0,
     min_height: 0,
-    background: "opaque",
+    background: WindowBackground::Opaque,
     app_id: "",
-    decorations: "server",
-    kind: "normal",
+    decorations: WindowDecorations::Server,
+    kind: WindowKind::Normal,
     tag: "",
+    display_id: None,
+    traffic_light: None,
+    tabbing_identifier: None,
+    app_owns_titlebar_drag: false,
+    use_display_p3: false,
+    inactive_frame_interval: None,
+    low_power_frame_interval: None,
+    thermal_frame_interval: None,
   }
 }
 
@@ -90,8 +110,9 @@ pub fn RunOptions::position(
 }
 
 ///|
-/// `normal`, `transparent`, or `hidden`.
-pub fn RunOptions::titlebar(self : RunOptions, style : String) -> RunOptions {
+/// `Normal`, `Transparent` or `Hidden`. `Hidden` removes the titlebar
+/// entirely; `Transparent` hides its background (macOS).
+pub fn RunOptions::titlebar(self : RunOptions, style : Titlebar) -> RunOptions {
   self.titlebar = style
   self
 }
@@ -138,8 +159,11 @@ pub fn RunOptions::min_size(
 }
 
 ///|
-/// `opaque`, `transparent`, or `blurred`.
-pub fn RunOptions::background(self : RunOptions, style : String) -> RunOptions {
+/// `Opaque`, `Transparent`, `Blurred`, or `Mica`/`MicaAlt` (Windows only).
+pub fn RunOptions::background(
+  self : RunOptions,
+  style : WindowBackground,
+) -> RunOptions {
   self.background = style
   self
 }
@@ -151,16 +175,102 @@ pub fn RunOptions::app_id(self : RunOptions, value : String) -> RunOptions {
 }
 
 ///|
-/// `server` or `client`.
-pub fn RunOptions::decorations(self : RunOptions, style : String) -> RunOptions {
+/// `Server` (platform-drawn) or `Client` (framework-drawn) decorations.
+/// Only meaningful on Linux.
+pub fn RunOptions::decorations(
+  self : RunOptions,
+  style : WindowDecorations,
+) -> RunOptions {
   self.decorations = style
   self
 }
 
 ///|
-/// `normal`, `popup`, or `floating`.
-pub fn RunOptions::kind(self : RunOptions, value : String) -> RunOptions {
+/// `Normal`, `Popup`, `Floating` or `Dialog`.
+pub fn RunOptions::kind(self : RunOptions, value : WindowKind) -> RunOptions {
   self.kind = value
+  self
+}
+
+///|
+/// Opens the window on a specific display instead of the active one.
+/// Display ids come from `displays()`.
+pub fn RunOptions::display_id(self : RunOptions, id : Int64) -> RunOptions {
+  self.display_id = Some(id)
+  self
+}
+
+///|
+/// Positions the macOS traffic-light buttons when the titlebar is hidden.
+pub fn RunOptions::traffic_light_position(
+  self : RunOptions,
+  x : Double,
+  y : Double,
+) -> RunOptions {
+  self.traffic_light = Some((x, y))
+  self
+}
+
+///|
+/// Groups windows with the same identifier into a native macOS tab group.
+pub fn RunOptions::tabbing_identifier(
+  self : RunOptions,
+  identifier : String,
+) -> RunOptions {
+  self.tabbing_identifier = Some(identifier)
+  self
+}
+
+///|
+/// Set to `true` when your custom titlebar handles its own dragging
+/// (macOS). Leave `false` when using the system titlebar.
+pub fn RunOptions::app_owns_titlebar_drag(
+  self : RunOptions,
+  value : Bool,
+) -> RunOptions {
+  self.app_owns_titlebar_drag = value
+  self
+}
+
+///|
+/// Renders the window with the Display P3 color space on macOS.
+pub fn RunOptions::use_display_p3(
+  self : RunOptions,
+  value : Bool,
+) -> RunOptions {
+  self.use_display_p3 = value
+  self
+}
+
+///|
+/// Minimum wall-clock interval between frames while the window is inactive.
+/// Pass 0 to disable the limit. Defaults to gpui's built-in value.
+pub fn RunOptions::inactive_frame_interval(
+  self : RunOptions,
+  ms : Int32,
+) -> RunOptions {
+  self.inactive_frame_interval = Some(ms)
+  self
+}
+
+///|
+/// Minimum frame interval while the system is in low-power mode.
+/// Pass 0 to disable the limit.
+pub fn RunOptions::low_power_frame_interval(
+  self : RunOptions,
+  ms : Int32,
+) -> RunOptions {
+  self.low_power_frame_interval = Some(ms)
+  self
+}
+
+///|
+/// Minimum frame interval under thermal pressure. Pass 0 to disable.
+pub fn RunOptions::thermal_frame_interval(
+  self : RunOptions,
+  ms : Int32,
+) -> RunOptions {
+  self.thermal_frame_interval = Some(ms)
   self
 }
 
@@ -178,7 +288,7 @@ pub fn RunOptions::to_json(self : RunOptions) -> @json.Json {
     ("title", @json.Json::string(self.title)),
     ("width", @json.Json::number(self.width.to_double())),
     ("height", @json.Json::number(self.height.to_double())),
-    ("titlebar", @json.Json::string(self.titlebar)),
+    ("titlebar", @json.Json::string(self.titlebar.as_str())),
     ("focus", @json.Json::boolean(self.focus)),
     ("show", @json.Json::boolean(self.show)),
     ("movable", @json.Json::boolean(self.movable)),
@@ -186,16 +296,44 @@ pub fn RunOptions::to_json(self : RunOptions) -> @json.Json {
     ("minimizable", @json.Json::boolean(self.minimizable)),
     ("minWidth", @json.Json::number(self.min_width.to_double())),
     ("minHeight", @json.Json::number(self.min_height.to_double())),
-    ("background", @json.Json::string(self.background)),
+    ("background", @json.Json::string(self.background.as_str())),
     ("appId", @json.Json::string(self.app_id)),
-    ("decorations", @json.Json::string(self.decorations)),
-    ("kind", @json.Json::string(self.kind)),
+    ("decorations", @json.Json::string(self.decorations.as_str())),
+    ("kind", @json.Json::string(self.kind.as_str())),
     ("tag", @json.Json::string(self.tag)),
+    ("appOwnsTitlebarDrag", @json.Json::boolean(self.app_owns_titlebar_drag)),
+    ("useDisplayP3", @json.Json::boolean(self.use_display_p3)),
   ]
   if self.has_position {
     fields.push(("x", @json.Json::number(self.x.to_double())))
     fields.push(("y", @json.Json::number(self.y.to_double())))
   }
+  match self.display_id {
+    Some(id) => fields.push(("displayId", @json.Json::number(id.to_double())))
+    None => ()
+  }
+  match self.traffic_light {
+    Some((x, y)) => {
+      fields.push(("trafficLightX", @json.Json::number(x)))
+      fields.push(("trafficLightY", @json.Json::number(y)))
+    }
+    None => ()
+  }
+  match self.tabbing_identifier {
+    Some(identifier) =>
+      fields.push(("tabbingIdentifier", @json.Json::string(identifier)))
+    None => ()
+  }
+  let frame_interval = fn(key : String, value : Int32?) {
+    match value {
+      Some(0) => fields.push((key, @json.Json::null()))
+      Some(ms) => fields.push((key, @json.Json::number(ms.to_double())))
+      None => ()
+    }
+  }
+  frame_interval("inactiveFrameInterval", self.inactive_frame_interval)
+  frame_interval("lowPowerFrameInterval", self.low_power_frame_interval)
+  frame_interval("thermalFrameInterval", self.thermal_frame_interval)
   @json.Json::object(Map::from_array(fields))
 }
 
@@ -295,6 +433,52 @@ pub fn set_title(title : String) -> Unit {
 /// Minimizes the window.
 pub fn minimize() -> Unit {
   gpui_minimize_ffi()
+}
+
+///|
+/// Brings the current window to the front and gives it keyboard focus.
+pub fn activate_window() -> Unit {
+  gpui_activate_ffi()
+}
+
+///|
+/// Zooms the current window (the macOS green-button behavior).
+pub fn zoom_window() -> Unit {
+  gpui_zoom_window_ffi()
+}
+
+///|
+/// When `veto` is true, the user cannot close the window with the red
+/// button, Cmd/Ctrl+W, or the window menu. Each refused attempt dispatches
+/// a `closeRequest` event; the window stays open. Clear the flag with
+/// `set_close_veto(false)` — or call `close_window()` / `close_window_id`,
+/// which bypass the veto — to actually close. Use this to protect unsaved
+/// work: veto first, confirm with the user, then close explicitly.
+///
+/// Note: `quit()` is not affected by the veto.
+pub fn set_close_veto(veto : Bool) -> Unit {
+  gpui_set_close_veto_ffi(if veto { 1 } else { 0 })
+}
+
+///|
+/// Begins a platform window-move drag. Call from a mouse-down handler on a
+/// custom titlebar (with `app_owns_titlebar_drag(true)` on macOS).
+pub fn start_window_move() -> Unit {
+  gpui_start_window_move_ffi()
+}
+
+///|
+/// Begins a platform window-resize drag from the given edge. Pair with
+/// `app_owns_titlebar_drag(true)` when drawing a custom titlebar/frame.
+pub fn start_window_resize(edge : ResizeEdge) -> Unit {
+  gpui_start_window_resize_ffi(edge.as_i32())
+}
+
+///|
+/// Marks the window's document as edited (macOS shows the dot in the close
+/// button). Useful for "unsaved changes" affordances.
+pub fn set_window_edited(edited : Bool) -> Unit {
+  gpui_set_window_edited_ffi(if edited { 1 } else { 0 })
 }
 
 ///|
@@ -441,7 +625,7 @@ pub fn resize_window(width : Int32, height : Int32) -> Unit {
 }
 
 ///|
-/// Sets the current window's size. gpui 0.2.2 has no public position setter
+/// Sets the current window's size. gpui 0.3 has no public position setter
 /// after a window exists, so `x` and `y` are accepted but not applied.
 pub fn set_bounds(
   x : Double,
@@ -471,13 +655,29 @@ pub fn set_maximized(value : Bool) -> Unit {
 }
 
 ///|
+/// ABI revision of the Rust shim this package was built against.
+/// Increments whenever the C ABI changes in a backwards-incompatible way.
+/// See `ABI.md`.
+pub fn abi_version() -> Int32 {
+  gpui_abi_version_ffi()
+}
+
+///|
+/// The version of the Rust `gpui` crate the shim is built against.
+pub fn gpui_version() -> String {
+  @utf8.decode_lossy(gpui_gpui_version_ffi())
+}
+
+///|
 /// Quits the application.
 pub fn quit() -> Unit {
   gpui_quit_ffi()
 }
 
 ///|
-/// Schedules a `timer` event after `ms` milliseconds.
+/// Schedules a `timer` event with `timerKind` `"after"` after `ms`
+/// milliseconds. Cannot be cancelled; use `delay` for a cancellable
+/// one-shot timer.
 pub fn after(ms : UInt64, timer_id : Int64) -> Unit {
   gpui_after_ffi(ms, timer_id)
 }
@@ -510,8 +710,8 @@ pub fn delay_cancel(id : Int64) -> Unit {
 ///|
 /// Starts a named animation clock over `ms` milliseconds. The shim repaints
 /// while it runs; read the eased phase with `animation_phase`.
-pub fn animation(id : Int64, ms : Int32, easing : String) -> Unit {
-  gpui_animation_ffi(id, ms.to_double(), @utf8.encode(easing))
+pub fn animation(id : Int64, ms : Int32, easing : Easing) -> Unit {
+  gpui_animation_ffi(id, ms.to_double(), @utf8.encode(easing.as_str()))
 }
 
 ///|
@@ -539,18 +739,23 @@ pub fn animation_phase(id : Int64) -> Double {
 }
 
 ///|
-/// The state of an animation clock: `phase`, `raw`, `state`, `running`.
-pub fn animation_state(id : Int64) -> @json.Json {
+/// The state of an animation clock: eased phase, raw phase, lifecycle
+/// state and whether it is running.
+pub fn animation_state(id : Int64) -> AnimationState {
   let text = @utf8.decode_lossy(gpui_animation_state_ffi(id))
-  @json.parse(text) catch {
-    _ => @json.Json::null()
-  }
+  let json = @json.parse(text) catch { _ => return missing_animation_state() }
+  AnimationState::from_json(json)
+}
+
+///|
+fn missing_animation_state() -> AnimationState {
+  { phase: 0.0, raw: 0.0, state: AnimationStateKind::Idle, running: false, }
 }
 
 ///|
 /// Evaluates a named easing at `t` without a clock.
-pub fn easing_at(easing : String, t : Double) -> Double {
-  gpui_easing_at_ffi(@utf8.encode(easing), t)
+pub fn easing_at(easing : Easing, t : Double) -> Double {
+  gpui_easing_at_ffi(@utf8.encode(easing.as_str()), t)
 }
 
 // ---------------------------------------------------------------------------
@@ -633,12 +838,26 @@ pub fn primary_display() -> Display? {
 // ---------------------------------------------------------------------------
 
 ///|
-/// One item in a menu bar menu.
-pub enum MenuEntry {
-  MenuAction(String, Int32)
-  MenuActionWithKey(String, Int32, String)
+/// An actionable menu item: label, action id, optional keyboard
+/// accelerator, and checked/disabled state. Ids are dispatched as `menu`
+/// events; ids above 31 are not supported (see the note on `set_menus`).
+pub struct MenuItem {
+  label : String
+  id : Int32
+  keys : String
+  checked : Bool
+  disabled : Bool
+}
+
+///|
+/// One entry in a menu bar menu.
+pub(all) enum MenuEntry {
+  /// An action item; `id` arrives as `menuId` in a `menu` event.
+  MenuAction(MenuItem)
   MenuSeparator
   MenuSubmenu(Menu)
+  /// A submenu bound to the macOS Services menu with the given label.
+  MenuServices(String)
 }
 
 ///|
@@ -655,8 +874,15 @@ pub fn menu(name : String, entries : Array[MenuEntry]) -> Menu {
 
 ///|
 /// An action item; `id` arrives in the `menuId` field of a `menu` event.
-pub fn menu_action(label : String, id : Int32) -> MenuEntry {
-  MenuAction(label, id)
+/// `checked` renders a checkmark and `disabled` greys the item out (both
+/// states are painted natively; macOS and Linux only for now).
+pub fn menu_action(
+  label : String,
+  id : Int32,
+  checked~ : Bool = false,
+  disabled~ : Bool = false,
+) -> MenuEntry {
+  MenuAction({ label, id, keys: "", checked, disabled, })
 }
 
 ///|
@@ -666,18 +892,29 @@ pub fn menu_action_with_key(
   label : String,
   id : Int32,
   keys : String,
+  checked~ : Bool = false,
+  disabled~ : Bool = false,
 ) -> MenuEntry {
-  MenuActionWithKey(label, id, keys)
+  MenuAction({ label, id, keys, checked, disabled, })
 }
 
 ///|
+/// A separator line in a menu.
 pub fn menu_separator() -> MenuEntry {
   MenuSeparator
 }
 
 ///|
+/// A nested submenu.
 pub fn menu_submenu(menu : Menu) -> MenuEntry {
   MenuSubmenu(menu)
+}
+
+///|
+/// The system "Services" submenu (macOS only). `label` defaults to
+/// `"Services"`.
+pub fn menu_services(label~ : String = "Services") -> MenuEntry {
+  MenuServices(label)
 }
 
 ///|
@@ -685,29 +922,23 @@ pub fn Menu::to_json(self : Menu) -> @json.Json {
   let items = []
   for entry in self.entries {
     match entry {
-      MenuAction(label, id) =>
-        items.push(
-          @json.Json::object(
-            [
-              ("type", @json.Json::string("action")),
-              ("label", @json.Json::string(label)),
-              ("id", @json.Json::number(id.to_double())),
-            ]
-            |> Map::from_array,
-          ),
-        )
-      MenuActionWithKey(label, id, keys) =>
-        items.push(
-          @json.Json::object(
-            [
-              ("type", @json.Json::string("action")),
-              ("label", @json.Json::string(label)),
-              ("id", @json.Json::number(id.to_double())),
-              ("keys", @json.Json::string(keys)),
-            ]
-            |> Map::from_array,
-          ),
-        )
+      MenuAction(item) => {
+        let fields = [
+          ("type", @json.Json::string("action")),
+          ("label", @json.Json::string(item.label)),
+          ("id", @json.Json::number(item.id.to_double())),
+        ]
+        if item.keys != "" {
+          fields.push(("keys", @json.Json::string(item.keys)))
+        }
+        if item.checked {
+          fields.push(("checked", @json.Json::boolean(true)))
+        }
+        if item.disabled {
+          fields.push(("disabled", @json.Json::boolean(true)))
+        }
+        items.push(@json.Json::object(Map::from_array(fields)))
+      }
       MenuSeparator =>
         items.push(
           @json.Json::object(
@@ -718,6 +949,16 @@ pub fn Menu::to_json(self : Menu) -> @json.Json {
         items.push(
           @json.Json::object(
             [("type", @json.Json::string("submenu")), ("menu", sub.to_json())]
+            |> Map::from_array,
+          ),
+        )
+      MenuServices(label) =>
+        items.push(
+          @json.Json::object(
+            [
+              ("type", @json.Json::string("services")),
+              ("label", @json.Json::string(label)),
+            ]
             |> Map::from_array,
           ),
         )
@@ -733,8 +974,14 @@ pub fn Menu::to_json(self : Menu) -> @json.Json {
 }
 
 ///|
-/// Installs the window's menu bar. Items dispatch a `menu` event with
+/// Installs the application's menu bar. Items dispatch a `menu` event with
 /// `menuId` set to their id.
+///
+/// Note: menu accelerators and menu actions are implemented with a fixed
+/// pool of native action slots — at most 32 distinct menu action ids and
+/// 64 distinct key-binding names can be registered at once; excess items
+/// still appear but their ids clamp to the last slot. The first menu is the
+/// application menu on macOS.
 pub fn set_menus(menus : Array[Menu]) -> Unit {
   let items = []
   for menu in menus {
@@ -770,9 +1017,11 @@ pub fn bind_keys_scoped(context : String, spec : String) -> Unit {
 
 ///|
 /// Shows a native dialog. The answer arrives in a `prompt` event with
-/// `promptId` and `answer` (the index of the clicked button).
+/// `promptId` and `answer` (the index of the clicked button, or `-1` when
+/// the user dismissed the dialog). `detail` may be empty to show no detail
+/// line.
 pub fn prompt(
-  level : String,
+  level : PromptLevel,
   message : String,
   detail : String,
   buttons : Array[String],
@@ -786,9 +1035,16 @@ pub fn prompt(
     @utf8.encode(
       @json.Json::object(
         [
-          ("level", @json.Json::string(level)),
+          ("level", @json.Json::string(level.as_str())),
           ("message", @json.Json::string(message)),
-          ("detail", @json.Json::string(detail)),
+          (
+            "detail",
+            if detail == "" {
+              @json.Json::null()
+            } else {
+              @json.Json::string(detail)
+            },
+          ),
           ("buttons", @json.Json::array(labels)),
           ("promptId", @json.Json::number(prompt_id.to_double())),
         ]
@@ -909,7 +1165,8 @@ pub fn scroll_to(id : String, x : Double, y : Double) -> Unit {
 }
 
 ///|
-/// Scrolls a `list` so the given row index is at the top.
+/// Scrolls a `list` so the given row index is at the top. Note that `id`
+/// is the list's *key* (the `key` passed to `list()`), not a node id.
 pub fn scroll_to_index(id : String, index : Int32) -> Unit {
   gpui_scroll_index_ffi(@utf8.encode(id), index)
 }
@@ -1000,7 +1257,8 @@ pub fn node_bounds(id : String) -> NodeBounds {
 }
 
 ///|
-/// The top visible row index and offset of a `list`.
+/// The top visible row index and offset of a `list`. `id` is the list's
+/// *key* (the `key` passed to `list()`), not a node id.
 pub fn list_offset(id : String) -> (Int32, Double) {
   let text = @utf8.decode_lossy(gpui_list_offset_ffi(@utf8.encode(id)))
   let json = @json.parse(text) catch { _ => return (0, 0.0) }

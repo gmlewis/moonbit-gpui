@@ -15,11 +15,11 @@ use std::time::{Duration, Instant};
 
 use gpui::prelude::*;
 use gpui::{
-    actions, anchored, canvas, deferred, div, img, linear_color_stop, linear_gradient,
+    actions, anchored, canvas, deferred, div, img,
     pattern_slash, point, px, quad, relative, rgb,
-    rgba, size, svg, transparent_black, uniform_list, Action as GpuiAction, AlignItems, AlignSelf,
+    rgba, size, svg, transparent_black, uniform_list, Action as GpuiAction,
     Anchor, AnyElement, AnyWindowHandle, Animation, AnimationExt, App, AssetSource, Bounds,
-    ClipboardItem, ClickEvent, ColorSpace, Context, CornersRefinement,
+    ClipboardItem, ClickEvent, ColorSpace, Context,
     CursorStyle, DispatchPhase, ElementId, ElementInputHandler, Entity, EntityId,
     EntityInputHandler, FocusHandle, FontStyle, FontWeight,
     GridLocation, GridPlacement, GridTemplate, GridTemplateMinSize,
@@ -36,6 +36,9 @@ use gpui::{
 };
 use smol::Timer;
 use serde_json::{json, Value};
+
+/// Version of the gpui crate this shim links against.
+const GPUUTIL_GPUI_VERSION: &str = "0.3.0";
 
 type ViewFn = extern "C" fn(*mut c_void) -> *mut u8;
 type EventFn = extern "C" fn(*mut c_void, *mut u8);
@@ -84,6 +87,7 @@ thread_local! {
     static ROOTS: RefCell<HashMap<u64, u64>> = RefCell::new(HashMap::new());
     static QUEUE: RefCell<Vec<Action>> = const { RefCell::new(Vec::new()) };
     static FOCUS: RefCell<HashMap<(u64, String), FocusHandle>> = RefCell::new(HashMap::new());
+    static CLOSE_VETO: RefCell<HashSet<u64>> = RefCell::new(HashSet::new());
     static SCROLL: RefCell<HashMap<(u64, String), ScrollHandle>> = RefCell::new(HashMap::new());
     static LIST_SCROLL: RefCell<HashMap<(u64, String), UniformListScrollHandle>> =
         RefCell::new(HashMap::new());
@@ -228,7 +232,7 @@ fn show_next_prompt(window_id: u64, window: &mut Window, cx: &mut App) {
         cx,
     );
     let task = window.spawn(cx, async move |cx| {
-        let answer = receiver.await.unwrap_or(usize::MAX);
+        let answer = receiver.await.map(|index| index as i64).unwrap_or(-1);
         let _ = cx.update(|window, cx| {
             dispatch_event(
                 window_id,
@@ -332,6 +336,11 @@ enum Action {
     OpenWindow(Value),
     SetTitle(u64, String),
     Minimize(u64),
+    Activate(u64),
+    Zoom(u64),
+    StartWindowMove(u64),
+    StartWindowResize(u64, i32),
+    SetWindowEdited(u64, bool),
     Fullscreen(u64),
     SetFullscreen(u64, bool),
     SetMinimized(u64, bool),
@@ -488,6 +497,20 @@ fn color(value: &Value) -> Option<Hsla> {
         return Some(color.into());
     }
     let hex = text.trim_start_matches('#');
+    let expanded;
+    let hex = match hex.len() {
+        3 | 4 => {
+            let mut buf = String::with_capacity(hex.len() * 2);
+            for ch in hex.chars() {
+                buf.push(ch);
+                buf.push(ch);
+            }
+            expanded = buf;
+            expanded.as_str()
+        }
+        6 | 8 => hex,
+        _ => return None,
+    };
     let number = u32::from_str_radix(hex, 16).ok()?;
     if hex.len() == 8 {
         Some(rgba(number).into())
@@ -517,166 +540,204 @@ fn shadow_value(name: &str) -> Option<Vec<gpui::BoxShadow>> {
 /// Applies the supported subset of a style object to a refinement. Every
 /// property here can be unset, so hover/active/focus refinements restore the
 /// base style when they stop matching.
-fn refine_style(mut style: gpui::StyleRefinement, value: &Value) -> gpui::StyleRefinement {
-    let Some(object) = value.as_object() else {
-        return style;
-    };
+/// Builds a [`gpui::StyleRefinement`] from the JSON style map shared by
+/// base styles and `hover`/`active`/`focus` refinements. Both paths use this
+/// one function so they can never drift apart.
+fn style_refinement_from(s: &serde_json::Map<String, Value>) -> gpui::StyleRefinement {
+    let mut r = gpui::StyleRefinement::default();
 
     //
     // Layout.
-    if let Some(v) = object.get("display").and_then(|v| v.as_str()) {
-        style.display = Some(match v {
+    if let Some(v) = s.get("display").and_then(|v| v.as_str()) {
+        r.display = Some(match v {
             "grid" => gpui::Display::Grid,
             "block" => gpui::Display::Block,
             "none" => gpui::Display::None,
             _ => gpui::Display::Flex,
         });
     }
-    if let Some(v) = object.get("flexDirection").and_then(|v| v.as_str()) {
-        style.flex_direction = Some(match v {
-            "column" => gpui::FlexDirection::Column,
+    if let Some(v) = s.get("visibility").and_then(|v| v.as_str()) {
+        r.visibility = Some(match v {
+            "hidden" => gpui::Visibility::Hidden,
+            _ => gpui::Visibility::Visible,
+        });
+    }
+    if let Some(v) = s.get("flexDirection").and_then(|v| v.as_str()) {
+        r.flex_direction = Some(match v {
+            "row" => gpui::FlexDirection::Row,
             "row-reverse" => gpui::FlexDirection::RowReverse,
             "column-reverse" => gpui::FlexDirection::ColumnReverse,
-            _ => gpui::FlexDirection::Row,
+            _ => gpui::FlexDirection::Column,
         });
     }
-    if let Some(v) = object.get("flexWrap").and_then(|v| v.as_str()) {
-        style.flex_wrap = Some(if v == "wrap" {
-            gpui::FlexWrap::Wrap
-        } else {
-            gpui::FlexWrap::NoWrap
+    if let Some(v) = s.get("flexWrap").and_then(|v| v.as_str()) {
+        r.flex_wrap = Some(match v {
+            "wrap" => gpui::FlexWrap::Wrap,
+            "wrap-reverse" => gpui::FlexWrap::WrapReverse,
+            _ => gpui::FlexWrap::NoWrap,
         });
     }
-    if let Some(v) = object.get("position").and_then(|v| v.as_str()) {
-        style.position = Some(match v {
+    let parse_align_items = |v: &str| -> Option<gpui::AlignItems> {
+        match v {
+            "center" => Some(gpui::AlignItems::Center),
+            "start" => Some(gpui::AlignItems::Start),
+            "end" => Some(gpui::AlignItems::End),
+            "stretch" => Some(gpui::AlignItems::Stretch),
+            "baseline" => Some(gpui::AlignItems::Baseline),
+            "flex-start" => Some(gpui::AlignItems::FlexStart),
+            "flex-end" => Some(gpui::AlignItems::FlexEnd),
+            _ => None,
+        }
+    };
+    if let Some(v) = s.get("alignItems").and_then(|v| v.as_str()).and_then(parse_align_items) {
+        r.align_items = Some(v);
+    }
+    if let Some(v) = s.get("alignSelf").and_then(|v| v.as_str()).and_then(parse_align_items) {
+        r.align_self = Some(v);
+    }
+    let parse_align_content = |v: &str| -> Option<gpui::AlignContent> {
+        match v {
+            "center" => Some(gpui::AlignContent::Center),
+            "start" => Some(gpui::AlignContent::Start),
+            "end" => Some(gpui::AlignContent::End),
+            "flex-start" => Some(gpui::AlignContent::FlexStart),
+            "flex-end" => Some(gpui::AlignContent::FlexEnd),
+            "stretch" => Some(gpui::AlignContent::Stretch),
+            "between" | "space-between" => Some(gpui::AlignContent::SpaceBetween),
+            "around" | "space-around" => Some(gpui::AlignContent::SpaceAround),
+            "evenly" | "space-evenly" => Some(gpui::AlignContent::SpaceEvenly),
+            _ => None,
+        }
+    };
+    if let Some(v) = s.get("alignContent").and_then(|v| v.as_str()).and_then(parse_align_content) {
+        r.align_content = Some(v);
+    }
+    if let Some(v) = s.get("justifyContent").and_then(|v| v.as_str()).and_then(parse_align_content) {
+        r.justify_content = Some(v);
+    }
+    if let Some(v) = s.get("position").and_then(|v| v.as_str()) {
+        r.position = Some(match v {
             "absolute" => gpui::Position::Absolute,
             _ => gpui::Position::Relative,
         });
     }
-    if let Some(v) = object.get("justifyContent").and_then(|v| v.as_str()) {
-        style.justify_content = Some(match v {
-            "center" => gpui::JustifyContent::Center,
-            "start" => gpui::JustifyContent::Start,
-            "end" => gpui::JustifyContent::End,
-            "between" | "space-between" => gpui::JustifyContent::SpaceBetween,
-            "around" => gpui::JustifyContent::SpaceAround,
-            _ => gpui::JustifyContent::Start,
-        });
+    if let Some(v) = s.get("width").and_then(length) {
+        r.size.width = Some(v);
     }
-    if let Some(v) = object.get("alignItems").and_then(|v| v.as_str()) {
-        style.align_items = Some(match v {
-            "center" => gpui::AlignItems::Center,
-            "start" => gpui::AlignItems::Start,
-            "end" => gpui::AlignItems::End,
-            _ => gpui::AlignItems::Stretch,
-        });
+    if let Some(v) = s.get("height").and_then(length) {
+        r.size.height = Some(v);
     }
-    if let Some(v) = object.get("alignSelf").and_then(|v| v.as_str()) {
-        style.align_self = Some(match v {
-            "center" => gpui::AlignSelf::Center,
-            "start" => gpui::AlignSelf::Start,
-            "end" => gpui::AlignSelf::End,
-            _ => gpui::AlignSelf::Stretch,
-        });
+    if let Some(v) = s.get("minWidth").and_then(length) {
+        r.min_size.width = Some(v);
+    }
+    if let Some(v) = s.get("minHeight").and_then(length) {
+        r.min_size.height = Some(v);
+    }
+    if let Some(v) = s.get("maxWidth").and_then(length) {
+        r.max_size.width = Some(v);
+    }
+    if let Some(v) = s.get("maxHeight").and_then(length) {
+        r.max_size.height = Some(v);
+    }
+    if let Some(v) = s.get("aspectRatio").and_then(number) {
+        r.aspect_ratio = Some(v);
+    }
+    if let Some(v) = s.get("flexGrow").and_then(number) {
+        r.flex_grow = Some(v);
+    }
+    if let Some(v) = s.get("flexShrink").and_then(number) {
+        r.flex_shrink = Some(v);
+    }
+    if let Some(v) = s.get("flexBasis").and_then(length) {
+        r.flex_basis = Some(v);
     }
 
     //
-    // Size.
-    if let Some(v) = object.get("width").and_then(length) {
-        style.size.width = Some(v);
-    }
-    if let Some(v) = object.get("height").and_then(length) {
-        style.size.height = Some(v);
-    }
-    if let Some(v) = object.get("minWidth").and_then(length) {
-        style.min_size.width = Some(v);
-    }
-    if let Some(v) = object.get("minHeight").and_then(length) {
-        style.min_size.height = Some(v);
-    }
-    if let Some(v) = object.get("maxWidth").and_then(length) {
-        style.max_size.width = Some(v);
-    }
-    if let Some(v) = object.get("maxHeight").and_then(length) {
-        style.max_size.height = Some(v);
-    }
-    if let Some(v) = object.get("aspectRatio").and_then(number) {
-        style.aspect_ratio = Some(v);
-    }
-    if let Some(v) = object.get("flexGrow").and_then(number) {
-        style.flex_grow = Some(v);
-    }
-    if let Some(v) = object.get("flexShrink").and_then(number) {
-        style.flex_shrink = Some(v);
-    }
-    if let Some(v) = object.get("flexBasis").and_then(length) {
-        style.flex_basis = Some(v);
-    }
-    if let Some(v) = object.get("gridCols").and_then(|v| v.as_u64()) {
-        style.grid_cols = Some(GridTemplate {
+    // Grid.
+    let has_col_span = s.get("colSpan").is_some();
+    let has_row_span = s.get("rowSpan").is_some();
+    let has_col_start = s.get("colStart").is_some();
+    let has_row_start = s.get("rowStart").is_some();
+    if let Some(v) = s.get("gridCols").and_then(|v| v.as_u64()) {
+        r.grid_cols = Some(GridTemplate {
             repeat: v as u16,
             min_size: GridTemplateMinSize::Zero,
         });
     }
-    if let Some(v) = object.get("gridRows").and_then(|v| v.as_u64()) {
-        style.grid_rows = Some(GridTemplate {
+    if let Some(v) = s.get("gridRows").and_then(|v| v.as_u64()) {
+        r.grid_rows = Some(GridTemplate {
             repeat: v as u16,
             min_size: GridTemplateMinSize::Zero,
         });
+    }
+    if r.grid_cols.is_some() || r.grid_rows.is_some() {
+        // Match the old apply-path behavior: declaring grid tracks enables grid.
+        if r.display.is_none() {
+            r.display = Some(gpui::Display::Grid);
+        }
+    }
+    if has_col_span || has_row_span || has_col_start || has_row_start {
+        let mut location = r.grid_location.clone().unwrap_or(GridLocation {
+            row: GridPlacement::Auto..GridPlacement::Auto,
+            column: GridPlacement::Auto..GridPlacement::Auto,
+        });
+        if has_col_span {
+            location.column.end =
+                GridPlacement::Span(s.get("colSpan").and_then(|v| v.as_u64()).unwrap_or(1) as u16);
+        }
+        if has_row_span {
+            location.row.end =
+                GridPlacement::Span(s.get("rowSpan").and_then(|v| v.as_u64()).unwrap_or(1) as u16);
+        }
+        if has_col_start {
+            if let Some(v) = s.get("colStart").and_then(|v| v.as_i64()) {
+                location.column.start = GridPlacement::Line(v as i16);
+            }
+        }
+        if has_row_start {
+            if let Some(v) = s.get("rowStart").and_then(|v| v.as_i64()) {
+                location.row.start = GridPlacement::Line(v as i16);
+            }
+        }
+        r.grid_location = Some(location);
+        // Placing an item into an implicit grid needs `display: grid`.
+        if r.display.is_none() {
+            r.display = Some(gpui::Display::Grid);
+        }
     }
 
     //
     // Spacing.
-    if let Some(v) = object.get("gap").and_then(definite) {
-        style.gap.width = Some(v);
-        style.gap.height = Some(v);
+    if let Some(v) = s.get("gap").and_then(definite) {
+        r.gap.width = Some(v);
+        r.gap.height = Some(v);
     }
-    if let Some(v) = object.get("rowGap").and_then(definite) {
-        style.gap.height = Some(v);
+    if let Some(v) = s.get("rowGap").and_then(definite) {
+        r.gap.height = Some(v);
     }
-    if let Some(v) = object.get("columnGap").and_then(definite) {
-        style.gap.width = Some(v);
+    if let Some(v) = s.get("columnGap").and_then(definite) {
+        r.gap.width = Some(v);
     }
-    let padding_keys = [
-        "padding",
-        "paddingX",
-        "paddingY",
-        "paddingTop",
-        "paddingRight",
-        "paddingBottom",
-        "paddingLeft",
-    ];
-    if padding_keys.iter().any(|key| object.contains_key(*key)) {
-        let base = object.get("padding").and_then(definite);
-        let x = object.get("paddingX").and_then(definite).or(base);
-        let y = object.get("paddingY").and_then(definite).or(base);
-        style.padding = gpui::EdgesRefinement {
-            top: Some(object.get("paddingTop").and_then(definite).or(y).unwrap_or_default()),
-            right: Some(object.get("paddingRight").and_then(definite).or(x).unwrap_or_default()),
-            bottom: Some(
-                object.get("paddingBottom").and_then(definite).or(y).unwrap_or_default(),
-            ),
-            left: Some(object.get("paddingLeft").and_then(definite).or(x).unwrap_or_default()),
+    if s.keys().any(|k| k.starts_with("padding")) {
+        let base = s.get("padding").and_then(definite);
+        let x = s.get("paddingX").and_then(definite).or(base);
+        let y = s.get("paddingY").and_then(definite).or(base);
+        r.padding = gpui::EdgesRefinement {
+            top: Some(s.get("paddingTop").and_then(definite).or(y).unwrap_or_default()),
+            right: Some(s.get("paddingRight").and_then(definite).or(x).unwrap_or_default()),
+            bottom: Some(s.get("paddingBottom").and_then(definite).or(y).unwrap_or_default()),
+            left: Some(s.get("paddingLeft").and_then(definite).or(x).unwrap_or_default()),
         };
     }
-    let margin_keys = [
-        "margin",
-        "marginX",
-        "marginY",
-        "marginTop",
-        "marginRight",
-        "marginBottom",
-        "marginLeft",
-    ];
-    if margin_keys.iter().any(|key| object.contains_key(*key)) {
-        let base = object.get("margin").and_then(length);
-        let x = object.get("marginX").and_then(length).or(base);
-        let y = object.get("marginY").and_then(length).or(base);
-        style.margin = gpui::EdgesRefinement {
-            top: Some(object.get("marginTop").and_then(length).or(y).unwrap_or_default()),
-            right: Some(object.get("marginRight").and_then(length).or(x).unwrap_or_default()),
-            bottom: Some(object.get("marginBottom").and_then(length).or(y).unwrap_or_default()),
-            left: Some(object.get("marginLeft").and_then(length).or(x).unwrap_or_default()),
+    if s.keys().any(|k| k.starts_with("margin")) {
+        let base = s.get("margin").and_then(length);
+        let x = s.get("marginX").and_then(length).or(base);
+        let y = s.get("marginY").and_then(length).or(base);
+        r.margin = gpui::EdgesRefinement {
+            top: Some(s.get("marginTop").and_then(length).or(y).unwrap_or_default()),
+            right: Some(s.get("marginRight").and_then(length).or(x).unwrap_or_default()),
+            bottom: Some(s.get("marginBottom").and_then(length).or(y).unwrap_or_default()),
+            left: Some(s.get("marginLeft").and_then(length).or(x).unwrap_or_default()),
         };
     }
     for (key, side) in [
@@ -685,138 +746,294 @@ fn refine_style(mut style: gpui::StyleRefinement, value: &Value) -> gpui::StyleR
         ("bottom", 2),
         ("left", 3),
     ] {
-        if let Some(v) = object.get(key).and_then(length) {
+        if let Some(v) = s.get(key).and_then(length) {
             match side {
-                0 => style.inset.top = Some(v),
-                1 => style.inset.right = Some(v),
-                2 => style.inset.bottom = Some(v),
-                _ => style.inset.left = Some(v),
+                0 => r.inset.top = Some(v),
+                1 => r.inset.right = Some(v),
+                2 => r.inset.bottom = Some(v),
+                _ => r.inset.left = Some(v),
             }
         }
     }
 
     //
     // Paint.
-    if let Some(c) = object.get("backgroundColor").and_then(color) {
-        style.background = Some(c.into());
+    if let Some(c) = s.get("backgroundColor").and_then(color) {
+        r.background = Some(c.into());
     }
-    if let Some(c) = object.get("color").and_then(color) {
-        style.text.color = Some(c);
+    if let Some(gradient) = s.get("backgroundGradient") {
+        if let Some(fill) = gradient_fill(gradient) {
+            r.background = Some(fill.into());
+        }
     }
-    if let Some(c) = object.get("borderColor").and_then(color) {
-        style.border_color = Some(c);
+    if let Some(pattern) = s.get("patternSlash").and_then(|v| v.as_object()) {
+        let pattern_color = pattern
+            .get("color")
+            .and_then(color)
+            .unwrap_or_else(|| rgb(0xffffff).into());
+        let pattern_width = pattern.get("width").and_then(number).unwrap_or(1.0);
+        let interval = pattern.get("interval").and_then(number).unwrap_or(6.0);
+        r.background = Some(pattern_slash(pattern_color, pattern_width, interval).into());
     }
-    if let Some(w) = object.get("borderWidth").and_then(number) {
+    if let Some(c) = s.get("color").and_then(color) {
+        r.text.color = Some(c);
+    }
+    if let Some(c) = s.get("textBackground").and_then(color) {
+        r.text.background_color = Some(c);
+    }
+    if let Some(c) = s.get("borderColor").and_then(color) {
+        r.border_color = Some(c);
+    }
+    if let Some(w) = s.get("borderWidth").and_then(number) {
         let width = px(w).into();
-        style.border_widths = gpui::EdgesRefinement {
+        r.border_widths = gpui::EdgesRefinement {
             top: Some(width),
             right: Some(width),
             bottom: Some(width),
             left: Some(width),
         };
     }
-    if let Some(v) = object.get("borderStyle").and_then(|v| v.as_str()) {
-        style.border_style = Some(if v == "dashed" {
+    {
+        let side_keys = ["borderTopWidth", "borderRightWidth", "borderBottomWidth", "borderLeftWidth"];
+        if side_keys.iter().any(|k| s.contains_key(*k)) {
+            let base = s.get("borderWidth").and_then(number).unwrap_or(0.0);
+            let side = |key: &str| -> gpui::AbsoluteLength {
+                px(s.get(key).and_then(number).unwrap_or(base)).into()
+            };
+            r.border_widths = gpui::EdgesRefinement {
+                top: Some(side("borderTopWidth")),
+                right: Some(side("borderRightWidth")),
+                bottom: Some(side("borderBottomWidth")),
+                left: Some(side("borderLeftWidth")),
+            };
+        }
+    }
+    if let Some(v) = s.get("borderStyle").and_then(|v| v.as_str()) {
+        r.border_style = Some(if v == "dashed" {
             gpui::BorderStyle::Dashed
         } else {
             gpui::BorderStyle::Solid
         });
     }
-    if let Some(r) = object.get("borderRadius").and_then(|v| v.as_f64()) {
-        let radius = px(r as f32).into();
-        style.corner_radii = gpui::CornersRefinement {
+    if let Some(radius) = s.get("borderRadius").and_then(|v| v.as_f64()) {
+        let radius = px(radius as f32).into();
+        r.corner_radii = gpui::CornersRefinement {
             top_left: Some(radius),
             top_right: Some(radius),
             bottom_right: Some(radius),
             bottom_left: Some(radius),
         };
     }
-    if let Some(v) = object.get("shadow").and_then(|v| v.as_str()) {
-        style.box_shadow = shadow_value(v);
-    }
-    if let Some(o) = object.get("opacity").and_then(number) {
-        style.opacity = Some(o);
-    }
-    if let Some(v) = object.get("overflow").and_then(|v| v.as_str()) {
-        if v == "hidden" {
-            style.overflow.x = Some(gpui::Overflow::Hidden);
-            style.overflow.y = Some(gpui::Overflow::Hidden);
+    {
+        let corner_keys = [
+            "borderTopLeftRadius",
+            "borderTopRightRadius",
+            "borderBottomRightRadius",
+            "borderBottomLeftRadius",
+        ];
+        if corner_keys.iter().any(|key| s.contains_key(*key)) {
+            let base = s.get("borderRadius").and_then(number).unwrap_or(0.0);
+            let corner = |key: &str| -> gpui::AbsoluteLength {
+                px(s.get(key).and_then(number).unwrap_or(base)).into()
+            };
+            r.corner_radii = gpui::CornersRefinement {
+                top_left: Some(corner("borderTopLeftRadius")),
+                top_right: Some(corner("borderTopRightRadius")),
+                bottom_right: Some(corner("borderBottomRightRadius")),
+                bottom_left: Some(corner("borderBottomLeftRadius")),
+            };
         }
     }
-    if let Some(v) = object.get("overflowY").and_then(|v| v.as_str()) {
-        style.overflow.y = Some(if v == "scroll" {
-            gpui::Overflow::Scroll
-        } else {
-            gpui::Overflow::Hidden
-        });
+    if let Some(v) = s.get("shadow").and_then(|v| v.as_str()) {
+        r.box_shadow = shadow_value(v);
     }
-    if let Some(v) = object.get("overflowX").and_then(|v| v.as_str()) {
-        style.overflow.x = Some(if v == "scroll" {
-            gpui::Overflow::Scroll
-        } else {
-            gpui::Overflow::Hidden
-        });
+    if let Some(o) = s.get("opacity").and_then(number) {
+        r.opacity = Some(o);
     }
-    if let Some(v) = object.get("cursor").and_then(|v| v.as_str()) {
-        style.mouse_cursor = Some(cursor_style(v));
+    if let Some(v) = s.get("scrollbarWidth").and_then(number) {
+        r.scrollbar_width = Some(px(v).into());
+    }
+    if let Some(v) = s.get("allowConcurrentScroll").and_then(|v| v.as_bool()) {
+        r.allow_concurrent_scroll = Some(v);
+    }
+    if let Some(v) = s.get("restrictScrollToAxis").and_then(|v| v.as_bool()) {
+        r.restrict_scroll_to_axis = Some(v);
+    }
+    let parse_overflow = |v: &str| match v {
+        "hidden" => Some(gpui::Overflow::Hidden),
+        "clip" => Some(gpui::Overflow::Clip),
+        "scroll" => Some(gpui::Overflow::Scroll),
+        "visible" => Some(gpui::Overflow::Visible),
+        _ => None,
+    };
+    if let Some(v) = s.get("overflow").and_then(|v| v.as_str()).and_then(parse_overflow) {
+        r.overflow.x = Some(v);
+        r.overflow.y = Some(v);
+    }
+    if let Some(v) = s.get("overflowX").and_then(|v| v.as_str()).and_then(parse_overflow) {
+        r.overflow.x = Some(v);
+    }
+    if let Some(v) = s.get("overflowY").and_then(|v| v.as_str()).and_then(parse_overflow) {
+        r.overflow.y = Some(v);
+    }
+    if let Some(v) = s.get("cursor").and_then(|v| v.as_str()) {
+        r.mouse_cursor = Some(cursor_style(v));
     }
 
     //
     // Text.
-    let text_keys = [
-        "fontSize",
-        "lineHeight",
-        "fontWeight",
-        "fontFamily",
-        "italic",
-        "underline",
-        "strikethrough",
-        "whiteSpace",
-        "lineClamp",
-        "textAlign",
-    ];
-    if text_keys.iter().any(|key| object.contains_key(*key)) {
-        let text = &mut style.text;
-        if let Some(v) = object.get("fontSize").and_then(number) {
-            text.font_size = Some(px(v).into());
+    if let Some(v) = s.get("fontSize").and_then(number) {
+        let size = px(v);
+        r.text.font_size = Some(size.into());
+        if !s.contains_key("lineHeight") {
+            r.text.line_height = Some(px(v * 1.3).into());
         }
-        if let Some(v) = object.get("lineHeight").and_then(number) {
-            text.line_height = Some(px(v).into());
+    }
+    if let Some(v) = s.get("lineHeight").and_then(number) {
+        r.text.line_height = Some(px(v).into());
+    }
+    if let Some(v) = s.get("fontWeight").and_then(weight) {
+        r.text.font_weight = Some(v);
+    }
+    if let Some(v) = s.get("fontFamily").and_then(|v| v.as_str()) {
+        r.text.font_family = Some(SharedString::from(v.to_owned()));
+    }
+    if s.get("italic").and_then(|v| v.as_bool()) == Some(true) {
+        r.text.font_style = Some(FontStyle::Italic);
+    }
+    if s.get("underline").and_then(|v| v.as_bool()) == Some(true) {
+        r.text.underline = Some(UnderlineStyle::default());
+    }
+    if s.get("strikethrough").and_then(|v| v.as_bool()) == Some(true) {
+        r.text.strikethrough = Some(StrikethroughStyle::default());
+    }
+    if let Some(v) = s.get("whiteSpace").and_then(|v| v.as_str()) {
+        r.text.white_space = Some(if v == "nowrap" {
+            gpui::WhiteSpace::Nowrap
+        } else {
+            gpui::WhiteSpace::Normal
+        });
+    }
+    if let Some(v) = s.get("lineClamp").and_then(|v| v.as_u64()) {
+        r.text.line_clamp = Some(v as usize);
+    }
+    if s.get("disableLigatures").and_then(|v| v.as_bool()) == Some(true) {
+        r.text.font_features = Some(gpui::FontFeatures::disable_ligatures());
+    }
+    match s.get("textAlign").and_then(|v| v.as_str()) {
+        Some("center") => r.text.text_align = Some(gpui::TextAlign::Center),
+        Some("right") => r.text.text_align = Some(gpui::TextAlign::Right),
+        Some("left") => r.text.text_align = Some(gpui::TextAlign::Left),
+        _ => {}
+    }
+    if s.get("textEllipsis").and_then(|v| v.as_bool()) == Some(true) {
+        r.text.text_overflow = Some(TextOverflow::Truncate("…".into()));
+    }
+    if let Some(v) = s.get("textOverflow").and_then(|v| v.as_str()) {
+        r.text.text_overflow = match v {
+            "truncate" => Some(TextOverflow::Truncate("…".into())),
+            "start" => Some(TextOverflow::TruncateStart("…".into())),
+            "middle" => Some(TextOverflow::TruncateMiddle("…".into())),
+            _ => r.text.text_overflow.take(),
+        };
+    }
+    if s.contains_key("underlineColor") || s.contains_key("underlineThickness") || s.contains_key("underlineWavy") {
+        let mut underline = r.text.underline.take().unwrap_or_default();
+        if let Some(c) = s.get("underlineColor").and_then(color) {
+            underline.color = Some(c);
         }
-        if let Some(v) = object.get("fontWeight").and_then(weight) {
-            text.font_weight = Some(v);
+        if let Some(t) = s.get("underlineThickness").and_then(number) {
+            underline.thickness = px(t);
         }
-        if let Some(v) = object.get("fontFamily").and_then(|v| v.as_str()) {
-            text.font_family = Some(SharedString::from(v.to_owned()));
+        if s.get("underlineWavy").and_then(|v| v.as_bool()) == Some(true) {
+            underline.wavy = true;
         }
-        if object.get("italic").and_then(|v| v.as_bool()) == Some(true) {
-            text.font_style = Some(FontStyle::Italic);
+        r.text.underline = Some(underline);
+    }
+    if s.contains_key("strikethroughColor") || s.contains_key("strikethroughThickness") {
+        let mut strike = r.text.strikethrough.take().unwrap_or_default();
+        if let Some(c) = s.get("strikethroughColor").and_then(color) {
+            strike.color = Some(c);
         }
-        if object.get("underline").and_then(|v| v.as_bool()) == Some(true) {
-            text.underline = Some(UnderlineStyle::default());
+        if let Some(t) = s.get("strikethroughThickness").and_then(number) {
+            strike.thickness = px(t);
         }
-        if object.get("strikethrough").and_then(|v| v.as_bool()) == Some(true) {
-            text.strikethrough = Some(StrikethroughStyle::default());
+        r.text.strikethrough = Some(strike);
+    }
+
+    r
+}
+
+/// Builds a linear-gradient fill from a `backgroundGradient` style object.
+fn gradient_fill(gradient: &Value) -> Option<gpui::Background> {
+    let g = gradient.as_object()?;
+    let angle = g.get("angle").and_then(|v| v.as_f64()).unwrap_or(0.0) as f32;
+    let mut stops: Vec<(Hsla, f32)> = Vec::new();
+    if let Some(list) = g.get("stops").and_then(|v| v.as_array()) {
+        for stop in list {
+            let c = stop.get("color").and_then(color).unwrap_or_else(|| rgb(0xffffff).into());
+            let p = stop.get("position").and_then(|v| v.as_f64()).unwrap_or(0.0) as f32;
+            stops.push((c, p));
         }
-        if let Some(v) = object.get("whiteSpace").and_then(|v| v.as_str()) {
-            text.white_space = Some(if v == "nowrap" {
-                gpui::WhiteSpace::Nowrap
-            } else {
-                gpui::WhiteSpace::Normal
-            });
-        }
-        if let Some(v) = object.get("lineClamp").and_then(|v| v.as_u64()) {
-            text.line_clamp = Some(v as usize);
-        }
-        match object.get("textAlign").and_then(|v| v.as_str()) {
-            Some("center") => text.text_align = Some(gpui::TextAlign::Center),
-            Some("right") => text.text_align = Some(gpui::TextAlign::Right),
-            Some("left") => text.text_align = Some(gpui::TextAlign::Left),
-            _ => {}
-        }
+    }
+    if stops.len() < 2 {
+        let from = g.get("from").and_then(color).unwrap_or_else(|| rgb(0xffffff).into());
+        let to = g.get("to").and_then(color).unwrap_or_else(|| rgb(0x000000).into());
+        let from_p = g.get("fromPosition").and_then(|v| v.as_f64()).unwrap_or(0.0) as f32;
+        let to_p = g.get("toPosition").and_then(|v| v.as_f64()).unwrap_or(1.0) as f32;
+        stops = vec![(from, from_p), (to, to_p)];
+    }
+    let first = stops.first().copied().unwrap_or((rgb(0xffffff).into(), 0.0));
+    let last = stops.last().copied().unwrap_or((rgb(0x000000).into(), 1.0));
+    let mut background = gpui::linear_gradient(
+        angle,
+        gpui::linear_color_stop(first.0, first.1),
+        gpui::linear_color_stop(last.0, last.1),
+    );
+    if g.get("colorSpace").and_then(|v| v.as_str()) == Some("oklab") {
+        background = background.color_space(ColorSpace::Oklab);
+    }
+    Some(background)
+}
+
+
+fn object_fit_of(node: &Value) -> Option<gpui::ObjectFit> {
+    let style = node.get("style")?;
+    let v = style.get("objectFit").and_then(|v| v.as_str())?;
+    match v {
+        "fill" => Some(gpui::ObjectFit::Fill),
+        "contain" => Some(gpui::ObjectFit::Contain),
+        "cover" => Some(gpui::ObjectFit::Cover),
+        "scale-down" | "scaleDown" => Some(gpui::ObjectFit::ScaleDown),
+        "none" => Some(gpui::ObjectFit::None),
+        _ => None,
+    }
+}
+
+fn styled_img_from_node(image: gpui::Img, node: &Value) -> gpui::Img {
+    use gpui::StyledImage;
+    let mut image = image;
+    if let Some(fit) = object_fit_of(node) {
+        image = image.object_fit(fit);
+    }
+    let gray = node
+        .get("style")
+        .and_then(|s| s.get("grayscale"))
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+    if gray {
+        image = image.grayscale(true);
+    }
+    image
+}
+
+fn refine_style(mut style: gpui::StyleRefinement, value: &Value) -> gpui::StyleRefinement {
+    if let Some(object) = value.as_object() {
+        style.refine(&style_refinement_from(object));
     }
     style
 }
+
 
 fn length(value: &Value) -> Option<Length> {
     match value {
@@ -903,385 +1120,9 @@ where
         Some(s) => s,
         None => return el,
     };
+    let refinement = style_refinement_from(s);
+    gpui::Refineable::refine(el.style(), &refinement);
 
-    if let Some(v) = s.get("display").and_then(|v| v.as_str()) {
-        match v {
-            "flex" => el = el.flex(),
-            "grid" => el = el.grid(),
-            "block" => el = el.block(),
-            "none" => el = el.hidden(),
-            _ => {}
-        }
-    }
-    if let Some(v) = s.get("flexDirection").and_then(|v| v.as_str()) {
-        match v {
-            "row" => el = el.flex_row(),
-            "row-reverse" => el = el.flex_row_reverse(),
-            "column-reverse" => el = el.flex_col_reverse(),
-            _ => el = el.flex_col(),
-        }
-    }
-    if let Some(v) = s.get("flexWrap").and_then(|v| v.as_str()) {
-        if v == "wrap" {
-            el = el.flex_wrap();
-        }
-    }
-    if let Some(v) = s.get("gap").and_then(definite) {
-        el = el.gap(v);
-    }
-    if let Some(v) = s.get("rowGap").and_then(definite) {
-        el = el.gap_y(v);
-    }
-    if let Some(v) = s.get("columnGap").and_then(definite) {
-        el = el.gap_x(v);
-    }
-    if let Some(v) = s.get("justifyContent").and_then(|v| v.as_str()) {
-        match v {
-            "center" => el = el.justify_center(),
-            "start" => el = el.justify_start(),
-            "end" => el = el.justify_end(),
-            "between" | "space-between" => el = el.justify_between(),
-            "around" => el = el.justify_around(),
-            _ => {}
-        }
-    }
-    if let Some(v) = s.get("alignItems").and_then(|v| v.as_str()) {
-        match v {
-            "center" => el = el.items_center(),
-            "start" => el = el.items_start(),
-            "end" => el = el.items_end(),
-            "stretch" => el.style().align_items = Some(AlignItems::Stretch),
-            _ => {}
-        }
-    }
-    if let Some(v) = s.get("width").and_then(length) {
-        el = el.w(v);
-    }
-    if let Some(v) = s.get("height").and_then(length) {
-        el = el.h(v);
-    }
-    if let Some(v) = s.get("minWidth").and_then(length) {
-        el = el.min_w(v);
-    }
-    if let Some(v) = s.get("minHeight").and_then(length) {
-        el = el.min_h(v);
-    }
-    if let Some(v) = s.get("maxWidth").and_then(length) {
-        el = el.max_w(v);
-    }
-    if let Some(v) = s.get("maxHeight").and_then(length) {
-        el = el.max_h(v);
-    }
-    if let Some(v) = s.get("padding").and_then(definite) {
-        el = el.p(v);
-    }
-    if let Some(v) = s.get("paddingX").and_then(definite) {
-        el = el.px(v);
-    }
-    if let Some(v) = s.get("paddingY").and_then(definite) {
-        el = el.py(v);
-    }
-    if let Some(v) = s.get("paddingTop").and_then(definite) {
-        el = el.pt(v);
-    }
-    if let Some(v) = s.get("paddingRight").and_then(definite) {
-        el = el.pr(v);
-    }
-    if let Some(v) = s.get("paddingBottom").and_then(definite) {
-        el = el.pb(v);
-    }
-    if let Some(v) = s.get("paddingLeft").and_then(definite) {
-        el = el.pl(v);
-    }
-    if let Some(v) = s.get("margin").and_then(definite) {
-        el = el.m(v);
-    }
-    if let Some(v) = s.get("marginX").and_then(definite) {
-        el = el.mx(v);
-    }
-    if let Some(v) = s.get("marginY").and_then(definite) {
-        el = el.my(v);
-    }
-    if let Some(v) = s.get("marginTop").and_then(definite) {
-        el = el.mt(v);
-    }
-    if let Some(v) = s.get("marginRight").and_then(definite) {
-        el = el.mr(v);
-    }
-    if let Some(v) = s.get("marginBottom").and_then(definite) {
-        el = el.mb(v);
-    }
-    if let Some(v) = s.get("marginLeft").and_then(definite) {
-        el = el.ml(v);
-    }
-    if let Some(v) = s.get("flexGrow").and_then(number) {
-        el.style().flex_grow = Some(v);
-    }
-    if let Some(v) = s.get("flexShrink").and_then(number) {
-        el.style().flex_shrink = Some(v);
-    }
-    if let Some(v) = s.get("flexBasis").and_then(length) {
-        el = el.flex_basis(v);
-    }
-    if let Some(c) = s.get("backgroundColor").and_then(color) {
-        el = el.bg(c);
-    }
-    if let Some(gradient) = s.get("backgroundGradient") {
-        if let Some(g) = gradient.as_object() {
-            let angle = g.get("angle").and_then(|v| v.as_f64()).unwrap_or(0.0) as f32;
-            let mut stops: Vec<(Hsla, f32)> = Vec::new();
-            if let Some(list) = g.get("stops").and_then(|v| v.as_array()) {
-                for stop in list {
-                    let c = stop.get("color").and_then(color).unwrap_or_else(|| rgb(0xffffff).into());
-                    let p = stop.get("position").and_then(|v| v.as_f64()).unwrap_or(0.0) as f32;
-                    stops.push((c, p));
-                }
-            }
-            if stops.len() < 2 {
-                let from = g.get("from").and_then(color).unwrap_or_else(|| rgb(0xffffff).into());
-                let to = g.get("to").and_then(color).unwrap_or_else(|| rgb(0x000000).into());
-                let from_p = g.get("fromPosition").and_then(|v| v.as_f64()).unwrap_or(0.0) as f32;
-                let to_p = g.get("toPosition").and_then(|v| v.as_f64()).unwrap_or(1.0) as f32;
-                stops = vec![(from, from_p), (to, to_p)];
-            }
-            let first = stops.first().copied().unwrap_or((rgb(0xffffff).into(), 0.0));
-            let last = stops.last().copied().unwrap_or((rgb(0x000000).into(), 1.0));
-            let mut background = linear_gradient(
-                angle,
-                linear_color_stop(first.0, first.1),
-                linear_color_stop(last.0, last.1),
-            );
-            if g.get("colorSpace").and_then(|v| v.as_str()) == Some("oklab") {
-                background = background.color_space(ColorSpace::Oklab);
-            }
-            el = el.bg(background);
-        }
-    }
-    if let Some(c) = s.get("color").and_then(color) {
-        el = el.text_color(c);
-    }
-    if let Some(c) = s.get("borderColor").and_then(color) {
-        el = el.border_color(c);
-    }
-    if let Some(w) = s.get("borderWidth").and_then(number) {
-        el = el.border(px(w));
-        if s.get("borderStyle").and_then(|v| v.as_str()) == Some("dashed") {
-            el = el.border_dashed();
-        }
-    }
-    let side_keys = ["borderTopWidth", "borderRightWidth", "borderBottomWidth", "borderLeftWidth"];
-    if side_keys.iter().any(|k| s.contains_key(*k)) {
-        let base = s.get("borderWidth").and_then(number).unwrap_or(0.0);
-        let side = |key: &str| -> gpui::AbsoluteLength {
-            px(s.get(key).and_then(number).unwrap_or(base)).into()
-        };
-        el.style().border_widths = gpui::EdgesRefinement {
-            top: Some(side("borderTopWidth")),
-            right: Some(side("borderRightWidth")),
-            bottom: Some(side("borderBottomWidth")),
-            left: Some(side("borderLeftWidth")),
-        };
-    }
-    if let Some(r) = s.get("borderRadius").and_then(|v| v.as_f64()) {
-        el = el.rounded(px(r as f32));
-    }
-    let corner_keys = [
-        "borderTopLeftRadius",
-        "borderTopRightRadius",
-        "borderBottomRightRadius",
-        "borderBottomLeftRadius",
-    ];
-    if corner_keys.iter().any(|key| s.contains_key(*key)) {
-        let base = s.get("borderRadius").and_then(number).unwrap_or(0.0);
-        let corner = |key: &str| -> gpui::AbsoluteLength {
-            px(s.get(key).and_then(number).unwrap_or(base)).into()
-        };
-        el.style().corner_radii = CornersRefinement {
-            top_left: Some(corner("borderTopLeftRadius")),
-            top_right: Some(corner("borderTopRightRadius")),
-            bottom_right: Some(corner("borderBottomRightRadius")),
-            bottom_left: Some(corner("borderBottomLeftRadius")),
-        };
-    }
-    if let Some(pattern) = s.get("patternSlash").and_then(|v| v.as_object()) {
-        let pattern_color = pattern
-            .get("color")
-            .and_then(color)
-            .unwrap_or_else(|| rgb(0xffffff).into());
-        let pattern_width = pattern.get("width").and_then(number).unwrap_or(1.0);
-        let interval = pattern.get("interval").and_then(number).unwrap_or(6.0);
-        el = el.bg(pattern_slash(pattern_color, pattern_width, interval));
-    }
-    if let Some(v) = s.get("shadow").and_then(|v| v.as_str()) {
-        match v {
-            "sm" => el = el.shadow_sm(),
-            "md" => el = el.shadow_md(),
-            "lg" => el = el.shadow_lg(),
-            "xl" => el = el.shadow_xl(),
-            _ => {}
-        }
-    }
-    if let Some(v) = s.get("opacity").and_then(number) {
-        el = el.opacity(v);
-    }
-    if let Some(v) = s.get("overflow").and_then(|v| v.as_str()) {
-        if v == "hidden" {
-            el = el.overflow_hidden();
-        }
-    }
-    if let Some(v) = s.get("overflowY").and_then(|v| v.as_str()) {
-        if v == "scroll" {
-            el = el.overflow_y_scroll();
-        } else if v == "hidden" {
-            el = el.overflow_y_hidden();
-        }
-    }
-    if let Some(v) = s.get("overflowX").and_then(|v| v.as_str()) {
-        if v == "scroll" {
-            el = el.overflow_x_scroll();
-        } else if v == "hidden" {
-            el = el.overflow_x_hidden();
-        }
-    }
-    if let Some(v) = s.get("position").and_then(|v| v.as_str()) {
-        match v {
-            "absolute" => el = el.absolute(),
-            "relative" => el = el.relative(),
-            _ => {}
-        }
-    }
-    for (key, method) in [("top", 0), ("right", 1), ("bottom", 2), ("left", 3)] {
-        if let Some(v) = s.get(key).and_then(length) {
-            el = match method {
-                0 => el.top(v),
-                1 => el.right(v),
-                2 => el.bottom(v),
-                _ => el.left(v),
-            };
-        }
-    }
-    if let Some(v) = s.get("fontSize").and_then(number) {
-        el = el.text_size(px(v));
-        if s.get("lineHeight").is_none() {
-            el = el.line_height(px(v * 1.3));
-        }
-    }
-    if let Some(v) = s.get("fontWeight").and_then(weight) {
-        el = el.font_weight(v);
-    }
-    if let Some(v) = s.get("lineHeight").and_then(|v| v.as_f64()) {
-        el = el.line_height(px(v as f32));
-    }
-    if let Some(v) = s.get("fontFamily").and_then(|v| v.as_str()) {
-        el = el.font_family(SharedString::from(v.to_owned()));
-    }
-    if s.get("italic").and_then(|v| v.as_bool()) == Some(true) {
-        el = el.italic();
-    }
-    if s.get("underline").and_then(|v| v.as_bool()) == Some(true) {
-        el = el.underline();
-    }
-    if s.get("strikethrough").and_then(|v| v.as_bool()) == Some(true) {
-        el = el.line_through();
-    }
-    if let Some(n) = s.get("lineClamp").and_then(|v| v.as_u64()) {
-        el = el.line_clamp(n as usize);
-    }
-    if s.get("disableLigatures").and_then(|v| v.as_bool()) == Some(true) {
-        el.text_style().font_features = Some(gpui::FontFeatures::disable_ligatures());
-    }
-    if let Some(v) = s.get("alignSelf").and_then(|v| v.as_str()) {
-        el.style().align_self = match v {
-            "center" => Some(AlignSelf::Center),
-            "start" => Some(AlignSelf::Start),
-            "end" => Some(AlignSelf::End),
-            "stretch" => Some(AlignSelf::Stretch),
-            _ => None,
-        };
-    }
-    if let Some(v) = s.get("gridCols").and_then(|v| v.as_u64()) {
-        el = el.grid();
-        el.style().grid_cols = Some(GridTemplate {
-            repeat: v as u16,
-            min_size: GridTemplateMinSize::Zero,
-        });
-    }
-    if let Some(v) = s.get("gridRows").and_then(|v| v.as_u64()) {
-        el = el.grid();
-        el.style().grid_rows = Some(GridTemplate {
-            repeat: v as u16,
-            min_size: GridTemplateMinSize::Zero,
-        });
-    }
-    if s.contains_key("colSpan") || s.contains_key("rowSpan") {
-        el = el.grid();
-        let mut location = el.style().grid_location.clone().unwrap_or(GridLocation {
-            row: GridPlacement::Auto..GridPlacement::Auto,
-            column: GridPlacement::Auto..GridPlacement::Auto,
-        });
-        if let Some(v) = s.get("colSpan").and_then(|v| v.as_u64()) {
-            location.column = GridPlacement::Auto..GridPlacement::Span(v as u16);
-        }
-        if let Some(v) = s.get("rowSpan").and_then(|v| v.as_u64()) {
-            location.row = GridPlacement::Auto..GridPlacement::Span(v as u16);
-        }
-        el.style().grid_location = Some(location);
-    }
-    if let Some(v) = s.get("aspectRatio").and_then(number) {
-        el.style().aspect_ratio = Some(v);
-    }
-    if let Some(v) = s.get("textAlign").and_then(|v| v.as_str()) {
-        match v {
-            "center" => el = el.text_center(),
-            "right" => el = el.text_right(),
-            _ => {}
-        }
-    }
-    if s.get("textEllipsis").and_then(|v| v.as_bool()) == Some(true) {
-        el = el.text_ellipsis();
-    }
-    if let Some(v) = s.get("textOverflow").and_then(|v| v.as_str()) {
-        if v == "truncate" {
-            el = el.text_overflow(TextOverflow::Truncate("…".into()));
-        }
-    }
-    if let Some(v) = s.get("whiteSpace").and_then(|v| v.as_str()) {
-        el = match v {
-            "nowrap" => el.whitespace_nowrap(),
-            _ => el.whitespace_normal(),
-        };
-    }
-    let underline_extra = s.contains_key("underlineColor")
-        || s.contains_key("underlineThickness")
-        || s.contains_key("underlineWavy");
-    if underline_extra {
-        let text_style = el.text_style();
-        let mut underline = text_style.underline.unwrap_or_default();
-        if let Some(c) = s.get("underlineColor").and_then(color) {
-            underline.color = Some(c);
-        }
-        if let Some(t) = s.get("underlineThickness").and_then(number) {
-            underline.thickness = px(t);
-        }
-        if s.get("underlineWavy").and_then(|v| v.as_bool()) == Some(true) {
-            underline.wavy = true;
-        }
-        text_style.underline = Some(underline);
-    }
-    if s.contains_key("strikethroughColor") || s.contains_key("strikethroughThickness") {
-        let text_style = el.text_style();
-        let mut strike = text_style.strikethrough.unwrap_or_default();
-        if let Some(c) = s.get("strikethroughColor").and_then(color) {
-            strike.color = Some(c);
-        }
-        if let Some(t) = s.get("strikethroughThickness").and_then(number) {
-            strike.thickness = px(t);
-        }
-        text_style.strikethrough = Some(strike);
-    }
-    if let Some(v) = s.get("cursor").and_then(|v| v.as_str()) {
-        el.style().mouse_cursor = Some(cursor_style(v));
-    }
     if focused {
         if let Some(c) = s.get("focusRingColor").and_then(color) {
             let w = s.get("focusRingWidth").and_then(number).unwrap_or(2.0);
@@ -1318,6 +1159,10 @@ where
             style
         });
     }
+    if let Some(focus_visible) = s.get("focusVisibleStyle") {
+        let focus_visible = focus_visible.clone();
+        el = el.focus_visible(move |style| refine_style(style, &focus_visible));
+    }
     if focused {
         if let Some(focus_style) = s.get("focusStyle") {
             let current = el.style().clone();
@@ -1326,6 +1171,7 @@ where
     }
     el
 }
+
 
 fn modifier_json(modifiers: &gpui::Modifiers) -> Value {
     json!({
@@ -1532,7 +1378,16 @@ fn build_node(
         "input" | "editor" => {
             let id = node.get("id").and_then(|v| v.as_str()).unwrap_or("");
             match inputs.get(id) {
-                Some(entity) => entity.clone().into_any_element(),
+                Some(entity) => {
+                    let handle = entity.read(cx).focus.clone();
+                    if handle.is_focused(window) {
+                        *focused_now = Some(id.to_string());
+                    }
+                    FOCUS.with(|map| {
+                        map.borrow_mut().insert((window_id, id.to_string()), handle);
+                    });
+                    entity.clone().into_any_element()
+                }
                 None => div().into_any_element(),
             }
         }
@@ -1546,7 +1401,8 @@ fn build_node(
             if let Some(style) = node.get("style") {
                 el = apply_style(el, style, false);
             }
-            el.child(img(src).size_full()).into_any_element()
+            el.child(styled_img_from_node(img(src), node).size_full())
+                .into_any_element()
         }
         "element" if node.get("tag").and_then(|v| v.as_str()) == Some("img_request") => {
             let id = node.get("id").and_then(|v| v.as_str()).unwrap_or("").to_owned();
@@ -1572,7 +1428,9 @@ fn build_node(
             let resource = gpui::Resource::Embedded(src.clone().into());
             let loaded = window.use_asset::<ImgResourceLoader>(&resource, cx);
             match loaded {
-                Some(Ok(image)) => el.child(img(image).size_full()).into_any_element(),
+                Some(Ok(image)) => el
+                    .child(styled_img_from_node(img(image), node).size_full())
+                    .into_any_element(),
                 Some(Err(_missing)) => match children.get(1) {
                     Some(child) => build_node(
                         child,
@@ -1878,8 +1736,12 @@ fn build_node(
         }
         "text" => {
             let text = node.get("value").and_then(|v| v.as_str()).unwrap_or("");
+            let text_id = node.get("id").and_then(|v| v.as_str()).filter(|s| !s.is_empty());
+            let element_id = text_id
+                .map(|s| s.to_owned())
+                .unwrap_or_else(|| format!("t{}", text.len()));
             let mut el: Stateful<gpui::Div> = div()
-                .id(ElementId::Name(format!("t{}", text.len()).into()))
+                .id(ElementId::Name(element_id.into()))
                 .text_size(px(16.0))
                 .line_height(px(22.0))
                 .text_color(rgb(0xededed))
@@ -2068,9 +1930,74 @@ fn build_node(
                         }
                         "mouseDown" => {
                             let id = id.clone();
-                            el = el.on_mouse_down(MouseButton::Left, move |event, window, cx| {
+                            el = el.on_any_mouse_down(move |event, window, cx| {
                                 dispatch_event(window_id, &id, "mouseDown", json!({
                                     "button": button_number(event.button),
+                                    "x": f32::from(event.position.x),
+                                    "y": f32::from(event.position.y),
+                                    "clickCount": event.click_count,
+                                    "modifiers": modifier_json(&event.modifiers),
+                                }));
+                                drain_actions(window_id, window, cx);
+                                request_root_notify(cx, window_id);
+                            });
+                        }
+                        "mouseDownOut" => {
+                            let id = id.clone();
+                            el = el.on_mouse_down_out(move |event, window, cx| {
+                                dispatch_event(window_id, &id, "mouseDownOut", json!({
+                                    "button": button_number(event.button),
+                                    "x": f32::from(event.position.x),
+                                    "y": f32::from(event.position.y),
+                                    "clickCount": event.click_count,
+                                    "modifiers": modifier_json(&event.modifiers),
+                                }));
+                                drain_actions(window_id, window, cx);
+                                request_root_notify(cx, window_id);
+                            });
+                        }
+                        "mouseUp" => {
+                            // gpui has no any-button mouse_up; subscribe to all three.
+                            for button in [MouseButton::Left, MouseButton::Right, MouseButton::Middle] {
+                                let id = id.clone();
+                                el = el.on_mouse_up(button, move |event, window, cx| {
+                                    dispatch_event(window_id, &id, "mouseUp", json!({
+                                        "button": button_number(event.button),
+                                        "x": f32::from(event.position.x),
+                                        "y": f32::from(event.position.y),
+                                        "clickCount": event.click_count,
+                                        "modifiers": modifier_json(&event.modifiers),
+                                    }));
+                                    drain_actions(window_id, window, cx);
+                                    request_root_notify(cx, window_id);
+                                });
+                            }
+                        }
+                        "mouseUpOut" => {
+                            // gpui's on_mouse_up_out is per-button; subscribe to all three.
+                            for button in [MouseButton::Left, MouseButton::Right, MouseButton::Middle] {
+                                let id = id.clone();
+                                el = el.on_mouse_up_out(button, move |event, window, cx| {
+                                    dispatch_event(window_id, &id, "mouseUpOut", json!({
+                                        "button": button_number(event.button),
+                                        "x": f32::from(event.position.x),
+                                        "y": f32::from(event.position.y),
+                                        "clickCount": event.click_count,
+                                        "modifiers": modifier_json(&event.modifiers),
+                                    }));
+                                    drain_actions(window_id, window, cx);
+                                    request_root_notify(cx, window_id);
+                                });
+                            }
+                        }
+                        "mouseExit" => {
+                            let id = id.clone();
+                            el = el.on_mouse_exit(move |event, window, cx| {
+                                dispatch_event(window_id, &id, "mouseExit", json!({
+                                    "button": event
+                                        .pressed_button
+                                        .map(button_number)
+                                        .unwrap_or(-1),
                                     "x": f32::from(event.position.x),
                                     "y": f32::from(event.position.y),
                                     "modifiers": modifier_json(&event.modifiers),
@@ -2079,14 +2006,29 @@ fn build_node(
                                 request_root_notify(cx, window_id);
                             });
                         }
-                        "mouseUp" => {
+                        "auxClick" => {
                             let id = id.clone();
-                            el = el.on_mouse_up(MouseButton::Left, move |event, window, cx| {
-                                dispatch_event(window_id, &id, "mouseUp", json!({
-                                    "button": button_number(event.button),
-                                    "x": f32::from(event.position.x),
-                                    "y": f32::from(event.position.y),
-                                    "modifiers": modifier_json(&event.modifiers),
+                            el = el.on_aux_click(move |event, window, cx| {
+                                let (button, x, y, count, modifiers) = match event {
+                                    ClickEvent::Mouse(m) => (
+                                        button_number(m.down.button),
+                                        f32::from(m.down.position.x),
+                                        f32::from(m.down.position.y),
+                                        m.down.click_count,
+                                        modifier_json(&m.down.modifiers),
+                                    ),
+                                    ClickEvent::Keyboard(_) => (0, 0.0, 0.0, 1, Value::Null),
+                                    ClickEvent::Touch(t) => (
+                                        0,
+                                        f32::from(t.position.x),
+                                        f32::from(t.position.y),
+                                        t.tap_count,
+                                        Value::Null,
+                                    ),
+                                };
+                                dispatch_event(window_id, &id, "auxClick", json!({
+                                    "button": button, "x": x, "y": y,
+                                    "clickCount": count, "modifiers": modifiers,
                                 }));
                                 drain_actions(window_id, window, cx);
                                 request_root_notify(cx, window_id);
@@ -2204,9 +2146,13 @@ fn build_node(
                 }
             }
             let capture_bounds = node
-                .get("data")
-                .and_then(|data| data.get("captureBounds"))
+                .get("captureBounds")
                 .and_then(|value| value.as_bool())
+                .or_else(|| {
+                    node.get("data")
+                        .and_then(|data| data.get("captureBounds"))
+                        .and_then(|value| value.as_bool())
+                })
                 .unwrap_or(false);
             if capture_bounds {
                 let bounds_id = id.clone();
@@ -2230,11 +2176,15 @@ fn build_node(
                     );
                 el = el.child(capture);
             }
-            if let Some(kinds) = node
-                .get("data")
-                .and_then(|data| data.get("mouseWindow"))
-                .and_then(|value| value.as_array())
-            {
+            let mouse_window_kinds = node
+                .get("mouseWindow")
+                .and_then(|value| value.as_array().cloned())
+                .or_else(|| {
+                    node.get("data")
+                        .and_then(|data| data.get("mouseWindow"))
+                        .and_then(|value| value.as_array().cloned())
+                });
+            if let Some(kinds) = mouse_window_kinds.as_ref() {
                 let wants: Vec<String> = kinds
                     .iter()
                     .filter_map(|value| value.as_str().map(|s| s.to_owned()))
@@ -3380,6 +3330,11 @@ impl Render for Root {
             self.close_registered = true;
             window.on_window_should_close(cx, move |_window, _cx| {
                 let _guard = WindowCtx::enter(window_id);
+                dispatch_event(window_id, "", "closeRequest", json!({}));
+                let vetoed = CLOSE_VETO.with(|set| set.borrow().contains(&window_id));
+                if vetoed {
+                    return false;
+                }
                 dispatch_event(window_id, "", "close", json!({}));
                 true
             });
@@ -3547,6 +3502,14 @@ impl Render for Root {
 }
 
 fn collect_focus_ids(node: &Value, seen: &mut HashSet<String>) {
+    let kind = node.get("kind").and_then(|v| v.as_str()).unwrap_or("");
+    if kind == "input" || kind == "editor" {
+        if let Some(id) = node.get("id").and_then(|v| v.as_str()) {
+            if !id.is_empty() {
+                seen.insert(id.to_owned());
+            }
+        }
+    }
     if let Some(style) = node.get("style").and_then(|v| v.as_object()) {
         if style.get("focusable").and_then(|v| v.as_bool()) == Some(true) {
             if let Some(id) = node.get("id").and_then(|v| v.as_str()) {
@@ -3913,12 +3876,14 @@ fn menu_from_json(cx: &App, value: &Value, bindings: &mut Vec<KeyBinding>) -> Me
                             }
                         }
                     }
+                    let checked = item.get("checked").and_then(|v| v.as_bool()).unwrap_or(false);
+                    let disabled = item.get("disabled").and_then(|v| v.as_bool()).unwrap_or(false);
                     items.push(MenuItem::Action {
                         name: SharedString::from(label.to_owned()),
                         action: menu_action(index),
                         os_action: None,
-                        checked: false,
-                        disabled: false,
+                        checked,
+                        disabled,
                     });
                 }
             }
@@ -4004,6 +3969,33 @@ fn drain_actions(window_id: u64, window: &mut Window, cx: &mut App) {
                     }
                 });
             }
+            Action::Activate(target) => {
+                with_target(cx, target, window_id, window, |w, _cx| w.activate_window());
+            }
+            Action::Zoom(target) => {
+                with_target(cx, target, window_id, window, |w, _cx| w.zoom_window());
+            }
+            Action::StartWindowMove(target) => {
+                with_target(cx, target, window_id, window, |w, _cx| w.start_window_move());
+            }
+            Action::StartWindowResize(target, edge) => {
+                let edge = match edge {
+                    0 => gpui::ResizeEdge::Top,
+                    1 => gpui::ResizeEdge::TopRight,
+                    2 => gpui::ResizeEdge::Right,
+                    3 => gpui::ResizeEdge::BottomRight,
+                    4 => gpui::ResizeEdge::Bottom,
+                    5 => gpui::ResizeEdge::BottomLeft,
+                    6 => gpui::ResizeEdge::Left,
+                    _ => gpui::ResizeEdge::TopLeft,
+                };
+                with_target(cx, target, window_id, window, |w, _cx| w.start_window_resize(edge));
+            }
+            Action::SetWindowEdited(target, edited) => {
+                with_target(cx, target, window_id, window, |w, _cx| {
+                    w.set_window_edited(edited)
+                });
+            }
             Action::Minimize(target) => {
                 with_target(cx, target, window_id, window, |w, _cx| w.minimize_window());
                 WINDOW_STATE.with(|states| {
@@ -4049,6 +4041,9 @@ fn drain_actions(window_id: u64, window: &mut Window, cx: &mut App) {
                 });
             }
             Action::Close(target) => {
+                CLOSE_VETO.with(|set| {
+                    set.borrow_mut().remove(&target);
+                });
                 with_target(cx, target, window_id, window, |w, _cx| w.remove_window());
             }
             Action::Quit => cx.quit(),
@@ -4056,7 +4051,12 @@ fn drain_actions(window_id: u64, window: &mut Window, cx: &mut App) {
                 let id = timer_id;
                 let task = window.spawn(cx, async move |cx| {
                     Timer::after(Duration::from_millis(ms)).await;
-                    dispatch_event(target, "", "timer", json!({ "timerId": id }));
+                    dispatch_event(
+                        target,
+                        "",
+                        "timer",
+                        json!({ "timerId": id, "timerKind": "after" }),
+                    );
                     let _ = cx.update(|_window, cx| request_root_notify(cx, target));
                 });
                 std::mem::forget(task);
@@ -4462,7 +4462,15 @@ fn window_options_from_json(value: &Value, title: &str, width: f32, height: f32)
     options.kind = match value.get("kind").and_then(|v| v.as_str()) {
         Some("popup") => WindowKind::PopUp,
         Some("floating") => WindowKind::Floating,
+        Some("dialog") => WindowKind::Dialog,
         _ => WindowKind::Normal,
+    };
+    let traffic_light_position = match (
+        value.get("trafficLightX").and_then(|v| v.as_f64()),
+        value.get("trafficLightY").and_then(|v| v.as_f64()),
+    ) {
+        (Some(x), Some(y)) => Some(point(px(x as f32), px(y as f32))),
+        _ => None,
     };
     let titlebar = value
         .get("titlebar")
@@ -4473,14 +4481,44 @@ fn window_options_from_json(value: &Value, title: &str, width: f32, height: f32)
         "transparent" => Some(TitlebarOptions {
             title: Some(title.to_owned().into()),
             appears_transparent: true,
-            traffic_light_position: None,
+            traffic_light_position,
         }),
         _ => Some(TitlebarOptions {
             title: Some(title.to_owned().into()),
             appears_transparent: false,
-            traffic_light_position: None,
+            traffic_light_position,
         }),
     };
+    if let Some(v) = value.get("appOwnsTitlebarDrag").and_then(|v| v.as_bool()) {
+        options.app_owns_titlebar_drag = v;
+    }
+    if let Some(v) = value.get("tabbingIdentifier").and_then(|v| v.as_str()) {
+        options.tabbing_identifier = if v.is_empty() { None } else { Some(v.to_owned()) };
+    }
+    if let Some(v) = value.get("displayId").and_then(|v| v.as_u64()) {
+        options.display_id = Some(gpui::DisplayId::new(v));
+    }
+    if let Some(v) = value.get("useDisplayP3").and_then(|v| v.as_bool()) {
+        options.use_display_p3 = v;
+    }
+    let interval = |key: &str| -> Option<Option<std::time::Duration>> {
+        match value.get(key) {
+            Some(Value::Null) => Some(None),
+            Some(v) => v
+                .as_f64()
+                .map(|ms| Some(std::time::Duration::from_secs_f64(ms / 1000.0))),
+            None => None,
+        }
+    };
+    if let Some(v) = interval("inactiveFrameInterval") {
+        options.inactive_frame_interval = v;
+    }
+    if let Some(v) = interval("lowPowerFrameInterval") {
+        options.low_power_frame_interval = v;
+    }
+    if let Some(v) = interval("thermalFrameInterval") {
+        options.thermal_frame_interval = v;
+    }
     if let Some(v) = value.get("focus").and_then(|v| v.as_bool()) {
         options.focus = v;
     }
@@ -4506,6 +4544,8 @@ fn window_options_from_json(value: &Value, title: &str, width: f32, height: f32)
         options.window_background = match v {
             "transparent" => WindowBackgroundAppearance::Transparent,
             "blurred" => WindowBackgroundAppearance::Blurred,
+            "mica" => WindowBackgroundAppearance::MicaBackdrop,
+            "micaAlt" => WindowBackgroundAppearance::MicaAltBackdrop,
             _ => WindowBackgroundAppearance::Opaque,
         };
     }
@@ -4691,6 +4731,20 @@ pub extern "C" fn gpui_window_tag() -> *mut u8 {
     make_mbt_bytes(&tag)
 }
 
+/// ABI revision of this shim. Bump it whenever the C ABI surface changes
+/// in a backwards-incompatible way. See ABI.md.
+#[no_mangle]
+pub extern "C" fn gpui_abi_version() -> i32 {
+    1
+}
+
+/// The gpui crate version this shim is built against. Keep in sync with
+/// Cargo.toml.
+#[no_mangle]
+pub extern "C" fn gpui_gpui_version() -> *mut u8 {
+    make_mbt_bytes(GPUUTIL_GPUI_VERSION)
+}
+
 #[no_mangle]
 pub extern "C" fn gpui_window_state() -> *mut u8 {
     let id = current_window();
@@ -4768,6 +4822,62 @@ pub extern "C" fn gpui_set_minimized(value: i32) {
     });
 }
 
+/// Bring the current window to the front and give it keyboard focus.
+#[no_mangle]
+pub extern "C" fn gpui_activate() {
+    let window_id = current_window();
+    QUEUE.with(|queue| queue.borrow_mut().push(Action::Activate(window_id)));
+}
+
+/// Perform the platform "zoom" (macOS traffic-light green button) on the
+/// current window.
+#[no_mangle]
+pub extern "C" fn gpui_zoom_window() {
+    let window_id = current_window();
+    QUEUE.with(|queue| queue.borrow_mut().push(Action::Zoom(window_id)));
+}
+
+/// When `value` is non-zero, OS-initiated close requests on the current
+/// window are refused and a `closeRequest` event is dispatched instead.
+/// Call `gpui_close_window` to close programmatically. Clear with `0`.
+#[no_mangle]
+pub extern "C" fn gpui_set_close_veto(value: i32) {
+    let window_id = current_window();
+    CLOSE_VETO.with(|set| {
+        if value != 0 {
+            set.borrow_mut().insert(window_id);
+        } else {
+            set.borrow_mut().remove(&window_id);
+        }
+    });
+}
+
+/// Begin a platform window move drag (for custom titlebars).
+#[no_mangle]
+pub extern "C" fn gpui_start_window_move() {
+    let window_id = current_window();
+    QUEUE.with(|queue| queue.borrow_mut().push(Action::StartWindowMove(window_id)));
+}
+
+/// Begin a platform window resize drag from the given edge.
+/// 0=Top 1=TopRight 2=Right 3=BottomRight 4=Bottom 5=BottomLeft 6=Left 7=TopLeft
+#[no_mangle]
+pub extern "C" fn gpui_start_window_resize(edge: i32) {
+    let window_id = current_window();
+    QUEUE.with(|queue| queue.borrow_mut().push(Action::StartWindowResize(window_id, edge)));
+}
+
+/// Mark the window's document as edited (macOS shows the dot in the close button).
+#[no_mangle]
+pub extern "C" fn gpui_set_window_edited(value: i32) {
+    let window_id = current_window();
+    QUEUE.with(|queue| {
+        queue
+            .borrow_mut()
+            .push(Action::SetWindowEdited(window_id, value != 0))
+    });
+}
+
 #[no_mangle]
 pub extern "C" fn gpui_set_maximized(value: i32) {
     let window_id = current_window();
@@ -4790,7 +4900,7 @@ pub extern "C" fn gpui_resize(width: f64, height: f64) {
 
 #[no_mangle]
 pub extern "C" fn gpui_set_bounds(_x: f64, _y: f64, width: f64, height: f64) {
-    // gpui 0.2.2 has no public position setter after a window exists.
+    // gpui 0.3 has no public position setter after a window exists.
     let window_id = current_window();
     QUEUE.with(|queue| {
         queue

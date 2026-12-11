@@ -21,10 +21,14 @@ input events back to MoonBit.
   for rects, circles, lines, text and vector paths.
 - Virtual lists, drag and drop, focus/tab order, hover/active/focus
   refinements, opacity animation and easing.
-- Multiple windows (normal, popup, floating), menus, key bindings, key
-  contexts, native prompts and file/folder/save dialogs.
+- Multiple windows (normal, popup, floating, dialog), menus, key bindings,
+  key contexts, native prompts and file/folder/save dialogs.
 - Repeating and one-shot timers, animation clocks, clipboard access and
   display enumeration.
+- A typed API throughout: window kinds, easings, cursors, shadows, filters
+  and other closed sets are MoonBit enums, so typos are compile errors
+  instead of silent no-ops. The raw string escape hatches remain available
+  via `Style::set`.
 
 ## Requirements
 
@@ -32,6 +36,10 @@ input events back to MoonBit.
 - A Rust toolchain (`cargo`), Rust 1.100 or newer (gpui 0.3 uses
   `str::trim_prefix`, stabilized in 1.100). `native/gpui_shim/rust-toolchain.toml`
   pins the 1.100 channel, so rustup installs it on the first build.
+- gpui 0.3.0, pinned in `native/gpui_shim/Cargo.toml`.
+- The ABI contract between MoonBit and the shim is documented in
+  [`ABI.md`](ABI.md); module authors should read it before changing either
+  side. `abi_version()` and `gpui_version()` expose the live values.
 - macOS for the current link flags (AppKit, Metal, CoreGraphics, ...). The
   shim is portable in principle; the frameworks in `examples/demo/moon.pkg`
   are the macOS set.
@@ -183,13 +191,14 @@ coordinates are fractions of the canvas box. Vector paths use
 @gpui.run_with_options(view, on_event,
   @gpui.RunOptions::new()
   .title("App").size(1200, 800).min_size(800, 600)
-  .titlebar("normal").app_id("example.app")
+  .titlebar(@gpui.Titlebar::Normal).app_id("example.app")
   .resizable(true).movable(true).minimizable(true)
-  .background("opaque").decorations("server"))
+  .background(@gpui.WindowBackground::Opaque)
+  .decorations(@gpui.WindowDecorations::Server))
 
 @gpui.open_window(@gpui.RunOptions::new()
   .title("Inspector").size(380, 660)
-  .kind("floating").tag("inspector"))   // kind: normal|popup|floating
+  .kind(@gpui.WindowKind::Floating).tag("inspector"))   // kind: Normal|Popup|Floating|Dialog
 @gpui.window_id()                       // current window, 0 outside
 @gpui.window_tag()                      // app tag from RunOptions::tag
 @gpui.window_info()                     // id, tag, bounds, scale, active, ...
@@ -199,15 +208,37 @@ coordinates are fractions of the canvas box. Vector paths use
 @gpui.resize_window(w, h), set_bounds(x, y, w, h)
 @gpui.set_fullscreen(bool), set_minimized(bool), set_maximized(bool)
 @gpui.close_window(), @gpui.close_window_id(id)
+@gpui.activate_window()                 // bring to front and focus
+@gpui.zoom_window()                     // macOS green-button zoom
+@gpui.set_close_veto(true)              // refuse OS close requests; see below
+@gpui.set_window_edited(true)           // macOS "unsaved document" dot
+```
+
+For fully custom titlebars, `app_owns_titlebar_drag(true)` (macOS) stops the
+system from dragging/interacting with your titlebar area, and mouse handlers
+on your titlebar can call `start_window_move()` / `start_window_resize(edge)`
+to initiate platform drags themselves.
 
 @gpui.set_title("New title")
 @gpui.minimize()
 @gpui.toggle_fullscreen()
 @gpui.quit()
-@gpui.after(100UL, 1L)     // timer event with timerId = 1
+@gpui.after(100UL, 1L)     // timer event (timerKind = "after") with timerId = 1
 ```
 
-`set_bounds` sets the size; gpui 0.2.2 has no public position setter after a
+`RunOptions` also supports `display_id(id)`, `traffic_light_position(x, y)`,
+`tabbing_identifier(id)`, `app_owns_titlebar_drag(true)`, `use_display_p3(true)`,
+and frame-interval throttles (`inactive_frame_interval(ms)` with `0`
+disabling the limit, same for `low_power_frame_interval` and
+`thermal_frame_interval`). `kind(WindowKind::Dialog)` opens a native
+dialog-class window.
+
+`set_close_veto(true)` makes the red button, ⌘W and equivalent close
+requests dispatch a `closeRequest` event instead of closing the window —
+use it to protect unsaved work. `set_close_veto(false)` re-allows closes;
+`close_window()`/`close_window_id()` always close immediately.
+
+`set_bounds` sets the size; gpui 0.3 has no public position setter after a
 window exists, so `x`/`y` are accepted but not applied.
 
 ### Shortcuts, dialogs, timers, clipboard
@@ -226,11 +257,11 @@ window exists, so `x`/`y` are accepted but not applied.
 @gpui.tick_stop(7L)
 @gpui.delay(8L, 800)       // one-shot timer, timerKind "delay"
 @gpui.delay_cancel(8L)
-@gpui.animation(9L, 2000, "easeInOut")
+@gpui.animation(9L, 2000, @gpui.Easing::EaseInOut)
 @gpui.animation_pause(9L); @gpui.animation_resume(9L); @gpui.animation_stop(9L)
 @gpui.animation_phase(9L)  // eased 0..1
-@gpui.animation_state(9L)  // {phase, raw, state, running}
-@gpui.easing_at("easeOut", 0.5)
+@gpui.animation_state(9L)  // AnimationState { phase, raw, state, running }
+@gpui.easing_at(@gpui.Easing::EaseOut, 0.5)
 
 @gpui.write_clipboard("text")
 @gpui.read_clipboard()     // last value read by the shim
@@ -257,19 +288,24 @@ window exists, so `x`/`y` are accepted but not applied.
 
 @gpui.set_menus([
   @gpui.menu("Demo", [
-    @gpui.menu_action("About", 0),
+    @gpui.menu_action("About", 0, checked=true),   // checkmark state
+    @gpui.menu_action("Export", 1, disabled=true), // greyed out
     @gpui.menu_separator(),
     @gpui.menu_action("Quit", 2),
+    @gpui.menu_services(),                          // macOS Services submenu
   ]),
   @gpui.menu("View", [@gpui.menu_submenu(@gpui.menu("Theme", [...]))]),
 ])
 
-@gpui.prompt("warning", "Quit?", "State is lost.", ["Quit", "Stay"], 1L)
+@gpui.prompt(@gpui.PromptLevel::Warning, "Quit?", "State is lost.",
+  ["Quit", "Stay"], 1L)
 ```
 
 Menu items arrive as `menu` events with `menuId`. Prompt answers arrive as
-`prompt` events with `promptId` and `answer` (button index). The first menu on
-macOS becomes the application menu.
+`prompt` events with `promptId` and `answer` (the button index, or `-1` when
+the dialog was dismissed). The first menu on macOS becomes the application
+menu. Action ids and key-binding slots are pooled (32 actions / 64 bindings);
+extras clamp to the last slot.
 
 ### Keyboard input
 
@@ -291,12 +327,16 @@ resolve to different actions in different parts of the UI.
 
 ## Style reference
 
-Base styles and `hoverStyle`/`activeStyle`/`focusStyle` refinements use the
-same property names.
+Base styles and `hoverStyle`/`activeStyle`/`focusStyle`/`focusVisibleStyle`
+refinements accept exactly the same keys. `Style::unknown_keys()` reports any
+key the shim does not understand (handy when assembling styles dynamically).
 
-**Layout and size:** `display` (`flex|grid|block|none`), `flexDirection`,
-`flexWrap`, `justifyContent`, `alignItems`, `alignSelf`, `gridCols`,
-`gridRows`, `colSpan`, `rowSpan`, `aspectRatio`, `flexGrow`, `flexShrink`,
+**Layout and size:** `display` (`flex|grid|block|none`), `visibility`
+(`visible|hidden`), `flexDirection` (`row|column|row-reverse|column-reverse`),
+`flexWrap` (`nowrap|wrap|wrap-reverse`), `justifyContent`, `alignItems`,
+`alignSelf`, `alignContent` (`start|end|flex-start|flex-end|center|stretch|
+space-between|space-around|space-evenly`), `gridCols`, `gridRows`, `colSpan`,
+`rowSpan`, `colStart`, `rowStart`, `aspectRatio`, `flexGrow`, `flexShrink`,
 `flexBasis`, `width`, `height`, `minWidth`, `minHeight`, `maxWidth`,
 `maxHeight`.
 
@@ -306,51 +346,91 @@ same property names.
 `top/right/bottom/left`.
 
 **Paint:** `backgroundColor`, `backgroundGradient` (`angle`, `stops`,
-`colorSpace` `srgb|oklab`), `color`, `borderColor`, `borderWidth`,
+`colorSpace` `srgb|oklab`), `patternSlash` (`color`, `width`, `interval`),
+`color`, `textBackground`, `borderColor`, `borderWidth`,
 `borderTopWidth/RightWidth/BottomWidth/LeftWidth`, `borderStyle`,
 `borderRadius`, `borderTopLeftRadius/TopRightRadius/BottomRightRadius/BottomLeftRadius`,
-`shadow` (`sm|md|lg|xl`), `patternSlash` (`color`, `width`, `interval`),
-`opacity`, `overflow`, `overflowX`, `overflowY`, `cursor`.
+`shadow` (`sm|md|lg|xl`), `opacity`, `overflow` (`visible|clip|hidden|scroll`),
+`overflowX`, `overflowY`, `scrollbarWidth`, `allowConcurrentScroll`,
+`restrictScrollToAxis`, `cursor`.
 
 **Text:** `fontSize`, `fontWeight`, `fontFamily`, `italic`, `underline`,
 `strikethrough`, `lineHeight`, `lineClamp`, `disableLigatures`, `textAlign`,
-`textEllipsis`, `textOverflow` (`truncate`), `whiteSpace` (`normal|nowrap`),
-`underlineColor`, `underlineThickness`, `underlineWavy`,
-`strikethroughColor`, `strikethroughThickness`.
+`textEllipsis`, `textOverflow` (`truncate|start|middle`),
+`whiteSpace` (`normal|nowrap`), `underlineColor`, `underlineThickness`,
+`underlineWavy`, `strikethroughColor`, `strikethroughThickness`.
+
+**Images** (on `image` nodes): `objectFit` (`fill|contain|cover|scale-down|none`),
+`grayscale` (`true|false`).
 
 **Interaction and motion:** `hoverBackground`, `hoverColor`,
-`activeBackground`, `hoverStyle`, `activeStyle`, `focusStyle`, `focusable`,
-`tabIndex`, `tabStop`, `focusRingColor`, `focusRingWidth`, `keyContext`,
-`animation` (`durationMs`, `easing`, `pulse`, `fromOpacity`, `toOpacity`).
+`activeBackground`, `hoverStyle`, `activeStyle`, `focusStyle`, `focusVisibleStyle`,
+`focusable`, `tabIndex`, `tabStop`, `focusRingColor`, `focusRingWidth`,
+`keyContext`, `animation` (`durationMs`, `easing`, `pulse`, `fromOpacity`,
+`toOpacity`).
 
 Named CSS colors (`white`, `black`, `red`, `green`, `blue`, `gray`, `yellow`,
 `orange`, `purple`, `pink`, `teal`, `cyan`) and `transparent` are accepted
-alongside hex. A font size sets a `1.3×` line height unless `lineHeight` is
-given.
+alongside hex (`#rgb`, `#rgba`, `#rrggbb`, `#rrggbbaa`). A font size sets a
+`1.3×` line height unless `lineHeight` is given.
+
+## Typed enums
+
+Closed sets are enums, not strings, so mistakes are compile-time errors:
+
+```moonbit
+@gpui.WindowKind::{Normal, Popup, Floating, Dialog}
+@gpui.Titlebar::{Normal, Transparent, Hidden}
+@gpui.WindowBackground::{Opaque, Transparent, Blurred, Mica, MicaAlt}
+@gpui.WindowDecorations::{Server, Client}
+@gpui.PromptLevel::{Info, Warning, Critical}
+@gpui.Easing::{Linear, EaseIn, EaseOut, EaseInOut}
+@gpui.Cursor::{Arrow, IBeam, Crosshair, PointingHand, ...}  // all 21 gpui cursors
+@gpui.Shadow::{Sm, Md, Lg, Xl}
+@gpui.WhiteSpace::{Normal, Nowrap}
+@gpui.TextAlign::{Left, Center, Right}
+@gpui.AlignItems::{Start, End, FlexStart, FlexEnd, Center, Baseline, Stretch}
+@gpui.AlignContent::{Start, End, FlexStart, FlexEnd, Center, Stretch,
+                     SpaceBetween, SpaceAround, SpaceEvenly}
+@gpui.ObjectFit::{Fill, Contain, Cover, ScaleDown, None_}
+@gpui.MouseWindowKind::{MouseDown, MouseMove, MouseUp}
+@gpui.Anchor::{TopLeft, TopRight, BottomLeft, BottomRight}
+@gpui.ColorSpace::{Srgb, Oklab}
+```
+
+`animation_state()` returns a typed `AnimationState` (`phase`, `raw`,
+`state: AnimationStateKind`, `running`).
 
 ## Events
 
 Event payload fields: `type`, `windowId`, `id`, `key`, `keyChar`, `value`,
 `button` (0 left, 1 middle, 2 right), `x`, `y`, `deltaX`, `deltaY`, `hovered`,
-`isHeld`, `timerId`, `timerKind` (`tick|delay|animation`), `menuId`,
+`isHeld`, `clickCount`, `timerId`, `timerKind` (`tick|delay|animation|after`), `menuId`,
 `promptId`, `answer`, `width`, `height`, `focusedId`, `payload`, `requestId`,
 `paths`, `path`, `cancelled`, `cursor`, `anchor`, `selected`, `lines`, `event`
 (the `mouseWindow` sub-event), `w`, `h`, `name` (a `keyAction` name), `text`
 (clipboard), and `modifiers` (`shift`, `ctrl`, `alt`, `cmd`).
 
-Node event names: `click`, `mouseDown`, `mouseUp`, `mouseMove`, `mouseWindow`,
-`hover`, `scroll`, `keyDown`, `keyUp`, `drop`, `focus`, `blur`.
+Node event names: `click`, `mouseDown`, `mouseUp`, `mouseMove`,
+`mouseDownOut`, `mouseUpOut`, `mouseExit`, `auxClick`, `mouseWindow`, `hover`,
+`scroll`, `keyDown`, `keyUp`, `drop`, `focus`, `blur`.
+`mouseDown`/`mouseUp` fire for every button (`button`: 0 left, 1 middle,
+2 right) and carry `clickCount`. `mouseDownOut`/`mouseUpOut` fire when the
+press/release happens outside the node; `mouseExit` fires when the pointer
+leaves the node; `auxClick` fires for non-primary button clicks.
 
 Window events use an empty id: `resize`, `moved`, `focus`, `blur`, `close`,
-`timer`, `menu`, `prompt`, `keyAction`, `paths`, `newPath`, `clipboard`.
+`closeRequest`, `timer`, `menu`, `prompt`, `keyAction`, `paths`, `newPath`,
+`clipboard`. `closeRequest` fires instead of `close` while a close veto is
+installed with `set_close_veto(true)`.
 
 Event accessors include `kind()`, `target()`, `window_id()`, `action_name()`,
 `request_id()`, `paths()`, `path()`, `cancelled()`, `key`, `key_char`,
-`button`, `x`, `y`, `delta_x`, `delta_y`, `hovered`, `menu_id`, `prompt_id`,
-`answer`, `width`, `height`, `focused_id`, `payload_json()`, `payload_text()`,
-`cursor`, `anchor`, `selected`, `lines`, `mouse_event`, `box_w`, `box_h`,
-`clipboard`, `command()`, `timer_id`, `timer_kind`, and the modifier flags
-`shift`, `ctrl`, `alt`, `cmd`.
+`button`, `click_count()`, `is_held()`, `x`, `y`, `delta_x`, `delta_y`,
+`hovered`, `menu_id`, `prompt_id`, `answer`, `width`, `height`, `focused_id`,
+`payload_json()`, `payload_text()`, `cursor`, `anchor`, `selected`, `lines`,
+`mouse_event`, `box_w`, `box_h`, `clipboard`, `command()`, `timer_id`,
+`timer_kind`, and the modifier flags `shift`, `ctrl`, `alt`, `cmd`.
 
 ## JSON node protocol
 
@@ -362,7 +442,7 @@ shim.
  "style":{...},"data":null,"drag":null,
  "events":["click","mouseDown"],
  "children":[...]}
-{"kind":"text","value":"Hello"}
+{"kind":"text","value":"Hello","id":"0.1.2.0","style":{...}}
 {"kind":"input","id":"0.1","value":"...","placeholder":"...",
  "style":{...},"events":["change","submit"]}
 {"kind":"editor","id":"notes","value":"multi\nline","placeholder":"...",
@@ -392,9 +472,39 @@ Rows are serialized with ids of the form `key@index`.
 
 `anchored` positions children in window coordinates and snaps them inside the
 window; `priority` also defers painting above later siblings. A node with
-`data.mouseWindow = ["mouseDown","mouseMove","mouseUp"]` receives
-window-level mouse events with coordinates relative to the node and its
-measured width/height, so drags keep working outside the element.
+`mouseWindow = ["mouseDown","mouseMove","mouseUp"]` in its JSON (from
+`on_mouse_window([...])`) receives window-level mouse events with coordinates
+relative to the node and its measured width/height, so drags keep working
+outside the element. The same goes for `captureBounds: true`
+(`capture_bounds()`); both live at the top level of the node object.
+
+## Scope: how gpui concepts map to this package
+
+This package re-implements gpui's *policy-free* surface (layout, style, paint,
+events, windows, menus, prompts, timers) but cannot re-export Rust's type
+system, so the mapping is explicit:
+
+| gpui concept | Here | Notes |
+| --- | --- | --- |
+| `Style` / `StyleRefinement` | `Style`, `hover_style`/`active_style`/`focus_style`/`focus_visible_style` | Full property set, one shared code path |
+| `Element` / `div` / `Styled` / `InteractiveElement` | `Node` builders | JSON tree, rebuilt per frame (retained-mode ids give stable state) |
+| `Render`, `RenderOnce`, `IntoElement` | the `view` callback in `run_with_options` | build nodes, return them; no manual element impls |
+| `Entity<T>` / `Context<T>` | your own MoonBit state + `on_event` | state lives in MoonBit; GPUI entities stay inside the shim |
+| `RenderImage` / `EntityInputHandler` | `editor()` | IME, selection, clipboard, undo are handled natively |
+| `Menu`, `MenuItem`, `KeyBinding` | `menu_*`, `bind_keys` | slots for 32 menu actions / 64 bindings |
+| `Prompt*` (dialog) | `prompt`, `open_paths`, `new_path` | async answers via events |
+| `Animation`, `easing` | `animation*`, `Easing` | opacity-only node animation; named clocks for everything else |
+| `UniformList` | `list` + `scroll_to_index` / `list_offset` | row builders run in MoonBit on demand |
+| `WindowOptions` | `RunOptions` | see window section; frame intervals, `tabbing_identifier`, `use_display_p3` and friends included |
+
+What is deliberately **not** possible across a C ABI and therefore absent:
+generic `Entity<T>`/`Context<T>` traits, gpui `Action`-typed callbacks,
+`AssetSource` plugin loading (assets resolve as files relative to the working
+directory), `AsyncApp`/background spawning (timers and window spawn cover the
+common cases), `RenderOnce` custom element implementations, and
+platform-specific integration hooks outside `WindowOptions`. If
+you need one of those, write the view natively in Rust and link it into the
+shim — the shim is plain Rust.
 
 `capture_bounds()` records a node's bounds during paint; `node_bounds(id)`
 returns them one frame later. This is the basis for anchored tooltips and
@@ -402,6 +512,9 @@ popovers. `key_context(name)` adds the focus context used by
 `bind_keys_scoped`.
 
 ## C ABI
+
+The full contract — symbol table, memory ownership, threading, wire format
+and versioning — lives in [`ABI.md`](ABI.md). Summary of the exports:
 
 ```moonbit
 gpui_run_with_options(options : Bytes, view, view_closure, event, event_closure) -> Int32
@@ -421,6 +534,11 @@ gpui_set_bounds(x, y, w, h)
 gpui_close_window()
 gpui_close_window_id(id : Int64)
 gpui_quit()
+gpui_activate()
+gpui_zoom_window()
+gpui_set_close_veto(value : Int32)
+gpui_abi_version() -> Int32
+gpui_gpui_version() -> Bytes
 gpui_after(ms : UInt64, timer_id : Int64)
 gpui_tick(id : Int64, ms : Double)
 gpui_tick_stop(id : Int64)
@@ -482,9 +600,10 @@ gpui_primary_display() -> Bytes
 - Percent widths plus flex `min-content` can starve siblings; prefer grid
   columns or `min_w(0)` for constrained columns. Wrapping text needs a
   constrained width (`paragraph()` does this).
-- Style refinements support the properties listed above, but gpui 0.2.2 has no
-  z-index, transforms, box sizing or radial gradients; use `deferred` /
-  `with_priority` for paint order.
+- Style refinements (`hoverStyle`/`activeStyle`/`focusStyle`/
+  `focusVisibleStyle`) support exactly the same keys as base styles. gpui
+  still has no z-index, transforms, box sizing or radial gradients; use
+  `deferred` / `with_priority` for paint order.
 - An arc path's radii are pixels, not canvas fractions.
 
 ## Demo
@@ -520,15 +639,14 @@ carries Open… (⌘O), Save (⌘S), Save As… (⇧⌘S) and Quit (⌘Q).
   imperative API.
 - One state object backs all windows. Branch on `window_id()`/`window_tag()`;
   there is not a separate MoonBit state object per window.
-- `set_bounds` cannot move an existing window; gpui 0.2.2 has no public
-  position setter. Window kinds are `normal`, `popup` and `floating`.
-- Accessibility props are unavailable: gpui 0.2.2 exposes no `aria_*`, `role`
+- `set_bounds` cannot move an existing window; gpui 0.3 has no public
+  position setter. Window kinds are `normal`, `popup`, `floating` and
+  `dialog`.
+- Accessibility props are unavailable: gpui 0.3 exposes no `aria_*`, `role`
   or accessibility-node API.
-- Menus have no native checked state; relabel the item and reinstall the menu
-  to show a check mark.
 - Linear gradients use two stops; per-side border colors are unsupported (only
   per-side widths). Color spaces are sRGB and OKLab.
-- gpui 0.2.2 has no z-index, generic transform/rotate, box sizing or radial
+- gpui 0.3 has no z-index, generic transform/rotate, box sizing or radial
   gradients. `deferred`/`with_priority` controls paint order only.
 - Styled animation is opacity-only; named animation clocks expose an eased
   phase that the app can apply to any layout value.
@@ -550,13 +668,15 @@ carries Open… (⌘O), Save (⌘S), Save As… (⇧⌘S) and Quit (⌘Q).
 
 ```
 moon.mod, moon.pkg          MoonBit module `gmlewis/gpui`
-ffi.mbt                     extern "C" declarations and shim ABI
+ABI.md                      the C ABI contract (symbols, ownership, versioning)
+ffi.mbt                     extern "C" declarations, mirrors ABI.md
 api.mbt                     run/options, windows, menus, dialogs, prompts,
                             keys, timers, focus, scrolling, clipboard, displays
 node.mbt                    Node, builders, canvas ops, JSON serialization
-style.mbt                   Style properties
+style.mbt                   Style properties (+ unknown-key validation)
+types.mbt                   typed enums (window kind, easings, cursors, ...)
 event.mbt                   Event parsing
-event_test.mbt, style_test.mbt   headless unit tests
+event_test.mbt, style_test.mbt, node_test.mbt   headless unit tests
 native/gpui_shim/           Rust GPUI → C ABI static library
 examples/demo/              seven-page demo
 examples/demo/components.mbt  checkbox, slider, progress, measured scrollbar,

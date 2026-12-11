@@ -556,7 +556,12 @@ fn App::widgets(self : App, p : Palette) -> @gpui.Node {
     section_title(p, "Styling", "rounded, shadow, opacity, hover"),
     hbox(
       [
-        @gpui.div().w(54).h(54).rounded(12).bg(p.accent).shadow("md"),
+        @gpui.div()
+        .w(54)
+        .h(54)
+        .rounded(12)
+        .bg(p.accent)
+        .shadow(@gpui.Shadow::Md),
         @gpui.div().w(54).h(54).rounded(999).bg(p.success).opacity(0.7),
         @gpui.div().w(54).h(54).rounded(4).bg(p.warning).border(2, p.ink),
         @gpui.div()
@@ -572,7 +577,7 @@ fn App::widgets(self : App, p : Palette) -> @gpui.Node {
         .py(8)
         .rounded(8)
         .bg(p.sunken)
-        .cursor("text")
+        .cursor(@gpui.Cursor::IBeam)
         .child(@gpui.text_view("text cursor").text_size(11).text_color(p.dim)),
         @gpui.div()
         .px(12)
@@ -946,7 +951,7 @@ fn App::settings(self : App, p : Palette) -> @gpui.Node {
             ghost_button(p, "Minimize", fn(_) { @gpui.minimize() }),
             ghost_button(p, "Quit…", fn(_) {
               @gpui.prompt(
-                "warning",
+                @gpui.PromptLevel::Warning,
                 "Quit the demo?",
                 "Any unsaved demo state is lost.",
                 ["Quit", "Stay"],
@@ -1034,14 +1039,14 @@ fn App::settings(self : App, p : Palette) -> @gpui.Node {
             }),
             ghost_button(p, "Two prompts", fn(_) {
               @gpui.prompt(
-                "info",
+                @gpui.PromptLevel::Info,
                 "First of two prompts",
                 "Queued while another dialog is up.",
                 ["One", "Cancel"],
                 100L,
               )
               @gpui.prompt(
-                "info",
+                @gpui.PromptLevel::Info,
                 "Second of two prompts",
                 "Shown after the first answers.",
                 ["Two", "Cancel"],
@@ -1180,7 +1185,7 @@ fn App::settings(self : App, p : Palette) -> @gpui.Node {
           ),
         ])
         .w(280)
-        .shadow("xl"),
+        .shadow(@gpui.Shadow::Xl),
         640.0,
         220.0,
         priority=5,
@@ -1523,7 +1528,7 @@ fn App::lab_drag(self : App, p : Palette) -> @gpui.Node {
         .py(10)
         .rounded(9)
         .bg(p.accent)
-        .cursor("grab")
+        .cursor(@gpui.Cursor::OpenHand)
         .hover_bg(p.ink)
         .drag_with(
           @gpui.drag_payload("Gem"),
@@ -1648,7 +1653,12 @@ fn lab_motion(p : Palette) -> @gpui.Node {
         muted(p, "pulsing dot", 12),
         @gpui.spacer(),
         @gpui.div()
-        .animate_opacity(0.0, 1.0, duration_ms=900, easing="easeOut")
+        .animate_opacity(
+          0.0,
+          1.0,
+          duration_ms=900,
+          easing=@gpui.Easing::EaseOut,
+        )
         .px(10)
         .py(5)
         .rounded(7)
@@ -1737,7 +1747,12 @@ fn lab_style(p : Palette) -> @gpui.Node {
         .w(120)
         .h(54)
         .rounded(10)
-        .bg_gradient(120.0, p.accent, p.success, color_space="oklab"),
+        .bg_gradient(
+          120.0,
+          p.accent,
+          p.success,
+          color_space=@gpui.ColorSpace::Oklab,
+        ),
         @gpui.text_view("wavy underline")
         .text_size(13)
         .text_color(p.ink)
@@ -1824,7 +1839,7 @@ fn lab_style(p : Palette) -> @gpui.Node {
       )
       .text_size(12)
       .text_color(p.dim)
-      .white_space("nowrap")
+      .white_space(@gpui.WhiteSpace::Nowrap)
       .text_overflow_truncate(),
     ),
   ]).grow(1.0)
@@ -1860,7 +1875,7 @@ fn App::lab_clocks(self : App, p : Palette) -> @gpui.Node {
       [
         ghost_button(p, "Animate", fn(_) {
           self.anim_playing = true
-          @gpui.animation(9L, 2000, "easeInOut")
+          @gpui.animation(9L, 2000, @gpui.Easing::EaseInOut)
         }),
         quiet_button(p, "Pause", fn(_) { @gpui.animation_pause(9L) }),
         quiet_button(p, "Resume", fn(_) { @gpui.animation_resume(9L) }),
@@ -1877,7 +1892,7 @@ fn App::lab_clocks(self : App, p : Palette) -> @gpui.Node {
       "eased phase " +
       (phase * 100.0).to_int().to_string() +
       "% · easeOut(0.5) = " +
-      @gpui.easing_at("easeOut", 0.5).to_string(),
+      @gpui.easing_at(@gpui.Easing::EaseOut, 0.5).to_string(),
       11,
     ),
   ]).grow(1.0)
@@ -1931,7 +1946,7 @@ fn App::lab_window(self : App, p : Palette) -> @gpui.Node {
         ghost_button(p, "Focus A", fn(_) { @gpui.focus("focus-a") }),
         ghost_button(p, "Confirm…", fn(_) {
           @gpui.prompt(
-            "info",
+            @gpui.PromptLevel::Info,
             "Confirm this action?",
             "A native GPUI dialog, answered as an event.",
             ["Yes", "No"],
@@ -2170,5 +2185,5 @@ fn App::modal_overlay(self : App, p : Palette) -> @gpui.Node {
   .items_center()
   .justify_center()
   .on_click(fn(_) { self.modal = false })
-  .child(dialog.w(420).shadow("xl"))
+  .child(dialog.w(420).shadow(@gpui.Shadow::Xl))
 }

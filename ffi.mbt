@@ -1,4 +1,13 @@
 // C ABI into native/gpui_shim.
+//
+// See ABI.md for the ownership rules, the JSON wire format and the
+// stability policy for these symbols.
+
+///|
+extern "C" fn gpui_abi_version_ffi() -> Int32 = "gpui_abi_version"
+
+///|
+extern "C" fn gpui_gpui_version_ffi() -> Bytes = "gpui_gpui_version"
 
 ///|
 #borrow(options)
@@ -69,6 +78,24 @@ extern "C" fn gpui_close_window_ffi() = "gpui_close_window"
 
 ///|
 extern "C" fn gpui_quit_ffi() = "gpui_quit"
+
+///|
+extern "C" fn gpui_activate_ffi() = "gpui_activate"
+
+///|
+extern "C" fn gpui_zoom_window_ffi() = "gpui_zoom_window"
+
+///|
+extern "C" fn gpui_set_close_veto_ffi(value : Int32) = "gpui_set_close_veto"
+
+///|
+extern "C" fn gpui_start_window_move_ffi() = "gpui_start_window_move"
+
+///|
+extern "C" fn gpui_start_window_resize_ffi(edge : Int32) = "gpui_start_window_resize"
+
+///|
+extern "C" fn gpui_set_window_edited_ffi(value : Int32) = "gpui_set_window_edited"
 
 ///|
 extern "C" fn gpui_after_ffi(ms : UInt64, timer_id : Int64) = "gpui_after"

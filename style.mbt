@@ -103,6 +103,18 @@ pub fn Style::margin_bottom(self : Style, value : Int32) -> Unit {
 }
 
 ///|
+/// Right margin.
+pub fn Style::margin_right(self : Style, value : Int32) -> Unit {
+  self.px("marginRight", value)
+}
+
+///|
+/// Left margin.
+pub fn Style::margin_left(self : Style, value : Int32) -> Unit {
+  self.px("marginLeft", value)
+}
+
+///|
 pub fn Style::gap(self : Style, value : Int32) -> Unit {
   self.px("gap", value)
 }
@@ -200,14 +212,56 @@ pub fn Style::flex_wrap(self : Style) -> Unit {
 }
 
 ///|
+/// Wraps flex children in reverse order.
+pub fn Style::flex_wrap_reverse(self : Style) -> Unit {
+  self.text("flexWrap", "wrap-reverse")
+}
+
+///|
+/// Lays children out in a row, right to left.
+pub fn Style::flex_row_reverse(self : Style) -> Unit {
+  self.text("flexDirection", "row-reverse")
+}
+
+///|
+/// Lays children out in a column, bottom to top.
+pub fn Style::flex_col_reverse(self : Style) -> Unit {
+  self.text("flexDirection", "column-reverse")
+}
+
+///|
 pub fn Style::grid(self : Style, columns : Int32) -> Unit {
   self.text("display", "grid")
   self.num("gridCols", columns.to_double())
 }
 
 ///|
-pub fn Style::align_self(self : Style, value : String) -> Unit {
-  self.text("alignSelf", value)
+pub fn Style::align_self(self : Style, value : AlignItems) -> Unit {
+  self.text("alignSelf", value.as_str())
+}
+
+///|
+/// Aligns all children on the cross axis.
+pub fn Style::align_items(self : Style, value : AlignItems) -> Unit {
+  self.text("alignItems", value.as_str())
+}
+
+///|
+/// Aligns children on their text baseline.
+pub fn Style::items_baseline(self : Style) -> Unit {
+  self.text("alignItems", "baseline")
+}
+
+///|
+/// Distributes children along the cross axis of a multi-line container.
+pub fn Style::align_content(self : Style, value : AlignContent) -> Unit {
+  self.text("alignContent", value.as_str())
+}
+
+///|
+/// Sets how space is distributed along the main axis.
+pub fn Style::justify_content(self : Style, value : AlignContent) -> Unit {
+  self.text("justifyContent", value.as_str())
 }
 
 ///|
@@ -253,6 +307,18 @@ pub fn Style::justify_end(self : Style) -> Unit {
 ///|
 pub fn Style::justify_between(self : Style) -> Unit {
   self.text("justifyContent", "between")
+}
+
+///|
+/// Centers children with equal space around them.
+pub fn Style::justify_around(self : Style) -> Unit {
+  self.text("justifyContent", "around")
+}
+
+///|
+/// Distributes children with strictly equal spacing.
+pub fn Style::justify_evenly(self : Style) -> Unit {
+  self.text("justifyContent", "evenly")
 }
 
 ///|
@@ -345,8 +411,8 @@ pub fn Style::pattern_slash(
 }
 
 ///|
-pub fn Style::shadow(self : Style, preset : String) -> Unit {
-  self.text("shadow", preset)
+pub fn Style::shadow(self : Style, preset : Shadow) -> Unit {
+  self.text("shadow", preset.as_str())
 }
 
 ///|
@@ -540,8 +606,8 @@ pub fn Style::strikethrough_style(
 
 ///|
 /// `normal` wraps, `nowrap` keeps one line.
-pub fn Style::white_space(self : Style, value : String) -> Unit {
-  self.text("whiteSpace", value)
+pub fn Style::white_space(self : Style, value : WhiteSpace) -> Unit {
+  self.text("whiteSpace", value.as_str())
 }
 
 ///|
@@ -611,8 +677,8 @@ pub fn Style::disable_ligatures(self : Style) -> Unit {
 /// Sets a cursor style: `pointer`, `text`, `crosshair`, `grab`, `grabbing`,
 /// `move`, `not-allowed`, `ew-resize`, `ns-resize`, `col-resize`,
 /// `row-resize`, `default`, or `none`.
-pub fn Style::cursor(self : Style, kind : String) -> Unit {
-  self.text("cursor", kind)
+pub fn Style::cursor(self : Style, kind : Cursor) -> Unit {
+  self.text("cursor", kind.as_str())
 }
 
 ///|
@@ -643,7 +709,7 @@ pub fn Style::bg_gradient(
   angle : Double,
   from_color : String,
   to_color : String,
-  color_space~ : String = "srgb",
+  color_space~ : ColorSpace = ColorSpace::Srgb,
 ) -> Unit {
   let stops = [
     @json.Json::object(
@@ -666,7 +732,7 @@ pub fn Style::bg_gradient(
     @json.Json::object(
       [
         ("angle", @json.Json::number(angle)),
-        ("colorSpace", @json.Json::string(color_space)),
+        ("colorSpace", @json.Json::string(color_space.as_str())),
         ("stops", @json.Json::array(stops)),
       ]
       |> Map::from_array,
@@ -681,7 +747,7 @@ pub fn Style::animate_opacity(
   from : Double,
   to : Double,
   duration_ms : Int32,
-  easing : String,
+  easing : Easing,
 ) -> Unit {
   self.set(
     "animation",
@@ -690,7 +756,7 @@ pub fn Style::animate_opacity(
         ("fromOpacity", @json.Json::number(from)),
         ("toOpacity", @json.Json::number(to)),
         ("durationMs", @json.Json::number(duration_ms.to_double())),
-        ("easing", @json.Json::string(easing)),
+        ("easing", @json.Json::string(easing.as_str())),
         ("pulse", @json.Json::boolean(false)),
       ]
       |> Map::from_array,
@@ -705,7 +771,7 @@ pub fn Style::pulse_opacity(
   from : Double,
   to : Double,
   duration_ms : Int32,
-  easing : String,
+  easing : Easing,
 ) -> Unit {
   self.set(
     "animation",
@@ -714,7 +780,7 @@ pub fn Style::pulse_opacity(
         ("fromOpacity", @json.Json::number(from)),
         ("toOpacity", @json.Json::number(to)),
         ("durationMs", @json.Json::number(duration_ms.to_double())),
-        ("easing", @json.Json::string(easing)),
+        ("easing", @json.Json::string(easing.as_str())),
         ("pulse", @json.Json::boolean(true)),
       ]
       |> Map::from_array,
@@ -726,4 +792,177 @@ pub fn Style::pulse_opacity(
 /// Serializes the style for the native shim.
 pub fn Style::to_json(self : Style) -> @json.Json {
   @json.Json::object(self.props)
+}
+
+///|
+/// Hides the node entirely, including its layout space.
+pub fn Style::display_none(self : Style) -> Unit {
+  self.text("display", "none")
+}
+
+///|
+/// Lays the node out as a block box.
+pub fn Style::display_block(self : Style) -> Unit {
+  self.text("display", "block")
+}
+
+///|
+/// Lays the node out as a flex container.
+pub fn Style::display_flex(self : Style) -> Unit {
+  self.text("display", "flex")
+}
+
+///|
+/// Lays the node out as a grid container.
+pub fn Style::display_grid(self : Style) -> Unit {
+  self.text("display", "grid")
+}
+
+///|
+/// Invisible but still occupies layout space (gpui `visibility`).
+pub fn Style::visibility_hidden(self : Style) -> Unit {
+  self.text("visibility", "hidden")
+}
+
+///|
+/// Restores visibility after `visibility_hidden`.
+pub fn Style::visibility_visible(self : Style) -> Unit {
+  self.text("visibility", "visible")
+}
+
+///|
+/// Clips overflowing content without a scroll container.
+pub fn Style::overflow_clip(self : Style) -> Unit {
+  self.text("overflow", "clip")
+}
+
+///|
+/// Width reserved for scrollbars on scroll containers, in pixels.
+pub fn Style::scrollbar_width(self : Style, width : Int32) -> Unit {
+  self.px("scrollbarWidth", width)
+}
+
+///|
+/// Restricts scrolling to the axis of the initiating gesture.
+pub fn Style::restrict_scroll_to_axis(self : Style, value : Bool) -> Unit {
+  self.bool("restrictScrollToAxis", value)
+}
+
+///|
+/// Allows simultaneous horizontal and vertical scrolling.
+pub fn Style::allow_concurrent_scroll(self : Style, value : Bool) -> Unit {
+  self.bool("allowConcurrentScroll", value)
+}
+
+///|
+/// Places the item starting at this 1-based column line (grid).
+pub fn Style::col_start(self : Style, line : Int32) -> Unit {
+  self.px("colStart", line)
+}
+
+///|
+/// Places the item starting at this 1-based row line (grid).
+pub fn Style::row_start(self : Style, line : Int32) -> Unit {
+  self.px("rowStart", line)
+}
+
+///|
+/// Left-aligns text.
+pub fn Style::text_left(self : Style) -> Unit {
+  self.text("textAlign", "left")
+}
+
+///|
+/// Aligns text with an explicit alignment.
+pub fn Style::text_align(self : Style, align : TextAlign) -> Unit {
+  self.text("textAlign", align.as_str())
+}
+
+///|
+/// Highlights the text with a background color.
+pub fn Style::text_background(self : Style, color : String) -> Unit {
+  self.text("textBackground", color)
+}
+
+///|
+/// Truncates the start of the text with an ellipsis.
+pub fn Style::ellipsis_start(self : Style) -> Unit {
+  self.text("textOverflow", "start")
+}
+
+///|
+/// Truncates the middle of the text with an ellipsis.
+pub fn Style::ellipsis_middle(self : Style) -> Unit {
+  self.text("textOverflow", "middle")
+}
+
+///|
+/// A 1:1 aspect ratio.
+pub fn Style::aspect_square(self : Style) -> Unit {
+  self.num("aspectRatio", 1.0)
+}
+
+///|
+/// How an image is fitted inside its box.
+pub fn Style::object_fit(self : Style, fit : ObjectFit) -> Unit {
+  self.text("objectFit", fit.as_str())
+}
+
+///|
+/// Renders an image in grayscale.
+pub fn Style::grayscale(self : Style, value : Bool) -> Unit {
+  self.bool("grayscale", value)
+}
+
+///|
+/// Adds one property to the `focusVisibleStyle` refinement, applied while
+/// the node has platform-determined keyboard focus (`:focus-visible`).
+pub fn Style::focus_visible_style(
+  self : Style,
+  key : String,
+  value : @json.Json,
+) -> Unit {
+  self.refinement("focusVisibleStyle", key, value)
+}
+
+///|
+/// Every style key understood by the native shim. Exposed so callers can
+/// validate styles built dynamically — see `Style::unknown_keys`.
+pub fn Style::known_keys() -> Array[String] {
+  [
+    "display", "visibility", "flexDirection", "flexWrap", "flexGrow", "flexShrink",
+    "flexBasis", "gap", "rowGap", "columnGap", "justifyContent", "alignItems", "alignSelf",
+    "alignContent", "position", "top", "right", "bottom", "left", "width", "height",
+    "minWidth", "minHeight", "maxWidth", "maxHeight", "aspectRatio", "gridCols",
+    "gridRows", "colSpan", "rowSpan", "colStart", "rowStart", "padding", "paddingX",
+    "paddingY", "paddingTop", "paddingRight", "paddingBottom", "paddingLeft", "margin",
+    "marginX", "marginY", "marginTop", "marginRight", "marginBottom", "marginLeft",
+    "backgroundColor", "backgroundGradient", "patternSlash", "color", "textBackground",
+    "borderColor", "borderWidth", "borderTopWidth", "borderRightWidth", "borderBottomWidth",
+    "borderLeftWidth", "borderStyle", "borderRadius", "borderTopLeftRadius", "borderTopRightRadius",
+    "borderBottomRightRadius", "borderBottomLeftRadius", "shadow", "opacity", "scrollbarWidth",
+    "allowConcurrentScroll", "restrictScrollToAxis", "overflow", "overflowX", "overflowY",
+    "cursor", "fontSize", "lineHeight", "fontWeight", "fontFamily", "italic", "underline",
+    "underlineColor", "underlineThickness", "underlineWavy", "strikethrough", "strikethroughColor",
+    "strikethroughThickness", "whiteSpace", "lineClamp", "disableLigatures", "textAlign",
+    "textEllipsis", "textOverflow", "focusable", "tabIndex", "tabStop", "focusRingColor",
+    "focusRingWidth", "keyContext", "hoverBackground", "hoverColor", "hoverStyle",
+    "activeBackground", "activeStyle", "focusStyle", "focusVisibleStyle", "animation",
+    "objectFit", "grayscale",
+  ]
+}
+
+///|
+/// Returns the keys set on this style that the native shim does not
+/// understand. Empty for well-formed styles; typos show up here instead of
+/// failing silently.
+pub fn Style::unknown_keys(self : Style) -> Array[String] {
+  let known = Style::known_keys()
+  let unknown = []
+  for key in self.props.keys() {
+    if !known.contains(key) {
+      unknown.push(key)
+    }
+  }
+  unknown
 }

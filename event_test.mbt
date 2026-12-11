@@ -88,3 +88,19 @@ test "mouseWindow events carry relative position and box size" {
   assert_eq(event.box_h, 20.0)
   assert_eq(event.x, 12.0)
 }
+
+///|
+test "event parses clickCount and isHeld" {
+  let event = @gpui.Event::from_json(
+    "{\"type\":\"click\",\"clickCount\":2,\"isHeld\":true}",
+  )
+  assert_eq(event.click_count(), 2)
+  assert_true(event.is_held())
+}
+
+///|
+test "event click_count defaults to 1" {
+  let event = @gpui.Event::from_json("{\"type\":\"click\"}")
+  assert_eq(event.click_count(), 1)
+  assert_false(event.is_held())
+}

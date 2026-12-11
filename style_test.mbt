@@ -28,10 +28,15 @@ test "style depth serializes" {
   style.col_span(2)
   style.row_span(3)
   style.pattern_slash("#888888", width=1.0, interval=5.0)
-  style.bg_gradient(120.0, "#111111", "#222222", color_space="oklab")
+  style.bg_gradient(
+    120.0,
+    "#111111",
+    "#222222",
+    color_space=@gpui.ColorSpace::Oklab,
+  )
   style.underline_style(color="#ff0000", thickness=1.0, wavy=true)
   style.strikethrough_style(color="#00ff00", thickness=2.0)
-  style.white_space("nowrap")
+  style.white_space(@gpui.WhiteSpace::Nowrap)
   style.text_overflow_truncate()
   style.hover_style("borderRadius", @json.Json::number(999.0))
   style.focus_style("backgroundColor", @json.Json::string("#00ff00"))
@@ -100,7 +105,7 @@ test "window options and menu keys serialize" {
   let options = @gpui.RunOptions::new()
     .title("Inspector")
     .size(380, 660)
-    .kind("floating")
+    .kind(@gpui.WindowKind::Floating)
     .tag("inspector")
   let options_json = options.to_json().stringify()
   assert_true(options_json.contains("\"kind\":\"floating\""))
@@ -117,7 +122,11 @@ test "window options and menu keys serialize" {
 ///|
 test "mouse window and anchored nodes serialize" {
   let handlers : Map[String, (@gpui.Event) -> Unit] = Map([])
-  let slider = @gpui.div().on_mouse_window("mouseDown,mouseMove,mouseUp")
+  let slider = @gpui.div().on_mouse_window([
+    @gpui.MouseWindowKind::MouseDown,
+    @gpui.MouseWindowKind::MouseMove,
+    @gpui.MouseWindowKind::MouseUp,
+  ])
   let slider_json = slider.to_json(handlers, "0").stringify()
   assert_true(slider_json.contains("\"mouseWindow\""))
   assert_true(slider_json.contains("mouseMove"))
@@ -142,4 +151,102 @@ test "named node ids are honored and handlers registered" {
   assert_true(json.contains("\"id\":\"card\""))
   assert_true(json.contains("\"events\":[\"click\"]"))
   assert_true(handlers.contains("card|click"))
+}
+
+///|
+test "style enum serializations" {
+  let style = @gpui.Style::new()
+  style.white_space(@gpui.WhiteSpace::Nowrap)
+  style.cursor(@gpui.Cursor::Crosshair)
+  style.shadow(@gpui.Shadow::Lg)
+  style.align_content(@gpui.AlignContent::SpaceEvenly)
+  style.align_items(@gpui.AlignItems::Baseline)
+  style.align_self(@gpui.AlignItems::FlexStart)
+  style.object_fit(@gpui.ObjectFit::Cover)
+  style.text_align(@gpui.TextAlign::Center)
+  let json = style.to_json().stringify()
+  assert_true(json.contains("\"whiteSpace\":\"nowrap\""))
+  assert_true(json.contains("\"cursor\":\"crosshair\""))
+  assert_true(json.contains("\"shadow\":\"lg\""))
+  assert_true(json.contains("\"alignContent\":\"space-evenly\""))
+  assert_true(json.contains("\"alignItems\":\"baseline\""))
+  assert_true(json.contains("\"alignSelf\":\"flex-start\""))
+  assert_true(json.contains("\"objectFit\":\"cover\""))
+  assert_true(json.contains("\"textAlign\":\"center\""))
+}
+
+///|
+test "unknown style keys are reported" {
+  let style = @gpui.Style::new()
+  style.set("thisIsNotARealKey", @json.Json::number(1.0))
+  style.padding(4)
+  assert_eq(style.unknown_keys(), ["thisIsNotARealKey"])
+}
+
+///|
+test "known style keys pass validation" {
+  let style = @gpui.Style::new()
+  style.padding(4)
+  style.gap(8)
+  style.scrollbar_width(8)
+  assert_eq(style.unknown_keys(), [])
+}
+
+///|
+test "window options serialize enum kinds and new fields" {
+  let options = @gpui.RunOptions::new()
+    .kind(@gpui.WindowKind::Dialog)
+    .titlebar(@gpui.Titlebar::Transparent)
+    .background(@gpui.WindowBackground::Mica)
+    .decorations(@gpui.WindowDecorations::Client)
+    .display_id(7L)
+    .traffic_light_position(12.0, 8.0)
+    .tabbing_identifier("demo")
+    .app_owns_titlebar_drag(true)
+    .use_display_p3(true)
+    .inactive_frame_interval(0)
+  let json = options.to_json().stringify()
+  assert_true(json.contains("\"kind\":\"dialog\""))
+  assert_true(json.contains("\"titlebar\":\"transparent\""))
+  assert_true(json.contains("\"background\":\"mica\""))
+  assert_true(json.contains("\"decorations\":\"client\""))
+  assert_true(json.contains("\"displayId\":7"))
+  assert_true(json.contains("\"trafficLightX\":12"))
+  assert_true(json.contains("\"tabbingIdentifier\":\"demo\""))
+  assert_true(json.contains("\"appOwnsTitlebarDrag\":true"))
+  assert_true(json.contains("\"useDisplayP3\":true"))
+  assert_true(json.contains("\"inactiveFrameInterval\":null"))
+}
+
+///|
+test "animation state parses shim payload" {
+  let state = @gpui.AnimationState::from_json(
+    @json.parse(
+      "{\"phase\":0.5,\"raw\":0.25,\"state\":\"running\",\"running\":true}",
+    ) catch {
+      _ => @json.Json::null()
+    },
+  )
+  assert_eq(state.phase, 0.5)
+  assert_eq(state.raw, 0.25)
+  assert_eq(state.running, true)
+  match state.state {
+    @gpui.AnimationStateKind::Running => ()
+    _ => fail("expected Running")
+  }
+}
+
+///|
+test "menus serialize checked items and services entries" {
+  let menus = [
+    @gpui.menu("File", [
+      @gpui.menu_action("Save", 1, checked=true),
+      @gpui.menu_action("Export", 2, disabled=true),
+      @gpui.menu_services(),
+    ]),
+  ]
+  let json = menus[0].to_json().stringify()
+  assert_true(json.contains("\"checked\":true"))
+  assert_true(json.contains("\"disabled\":true"))
+  assert_true(json.contains("\"type\":\"services\""))
 }

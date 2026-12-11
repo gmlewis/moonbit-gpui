@@ -10,11 +10,15 @@ pub struct Event {
   key_char : String
   value : String
   button : Int32
+  /// Number of consecutive clicks (1 = single, 2 = double, ...).
+  click_count : Int32
   x : Double
   y : Double
   delta_x : Double
   delta_y : Double
   hovered : Bool
+  /// True while the key is held down (key repeat). Only meaningful on `keyDown`.
+  is_held : Bool
   shift : Bool
   ctrl : Bool
   alt : Bool
@@ -54,11 +58,13 @@ pub fn Event::from_json(source : String) -> Event {
     key_char: "",
     value: "",
     button: 0,
+    click_count: 1,
     x: 0.0,
     y: 0.0,
     delta_x: 0.0,
     delta_y: 0.0,
     hovered: false,
+    is_held: false,
     shift: false,
     ctrl: false,
     alt: false,
@@ -105,11 +111,20 @@ pub fn Event::from_json(source : String) -> Event {
         key_char: string_field(fields, "keyChar"),
         value: string_field(fields, "value"),
         button: int_field(fields, "button"),
+        click_count: {
+          let n = int_field(fields, "clickCount")
+          if n == 0 {
+            1
+          } else {
+            n
+          }
+        },
         x: double_field(fields, "x"),
         y: double_field(fields, "y"),
         delta_x: double_field(fields, "deltaX"),
         delta_y: double_field(fields, "deltaY"),
         hovered: bool_field(fields, "hovered"),
+        is_held: bool_field(fields, "isHeld"),
         shift: bool_field(modifiers, "shift"),
         ctrl: bool_field(modifiers, "ctrl"),
         alt: bool_field(modifiers, "alt"),
@@ -164,6 +179,18 @@ pub fn Event::target(self : Event) -> String {
 /// True for a command modifier (Command on macOS, Ctrl elsewhere).
 pub fn Event::command(self : Event) -> Bool {
   self.cmd || self.ctrl
+}
+
+///|
+/// Number of consecutive clicks for `click` events (1 = single, 2 = double).
+pub fn Event::click_count(self : Event) -> Int32 {
+  self.click_count
+}
+
+///|
+/// True while the key is held (key repeat) on `keyDown` events.
+pub fn Event::is_held(self : Event) -> Bool {
+  self.is_held
 }
 
 ///|
