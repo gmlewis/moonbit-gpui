@@ -8,6 +8,12 @@ import {
 // Values
 pub fn after(UInt64, Int64) -> Unit
 
+pub fn canvas(Array[CanvasOp], Int32, Int32) -> Node
+
+pub fn canvas_circle(Double, Double, Double, String) -> CanvasOp
+
+pub fn canvas_rect(Double, Double, Double, Double, String, radius? : Double) -> CanvasOp
+
 pub fn close_window() -> Unit
 
 pub fn column(Array[Node]) -> Node
@@ -15,6 +21,10 @@ pub fn column(Array[Node]) -> Node
 pub fn div() -> Node
 
 pub fn el(String) -> Node
+
+pub fn image(String, width? : Int32, height? : Int32) -> Node
+
+pub fn input(String, String, on_change? : ((Event) -> Unit)?, on_submit? : ((Event) -> Unit)?) -> Node
 
 pub fn minimize() -> Unit
 
@@ -37,11 +47,22 @@ pub fn toggle_fullscreen() -> Unit
 // Errors
 
 // Types and methods
+pub struct CanvasOp {
+  kind : String
+  x : Double
+  y : Double
+  w : Double
+  h : Double
+  color : String
+  radius : Double
+}
+
 pub struct Event {
   id : String
   type_ : String
   key : String
   key_char : String
+  value : String
   button : Int32
   x : Double
   y : Double
@@ -63,12 +84,16 @@ pub struct Node {
   kind : NodeKind
   tag : String
   value : String
+  placeholder : String
+  mut data : @json.Json
   mut style : Style
   events : Array[(String, (Event) -> Unit)]
   children : Array[Node]
 }
 pub fn Node::absolute(Self) -> Self
 pub fn Node::active_bg(Self, String) -> Self
+pub fn Node::align_self(Self, String) -> Self
+pub fn Node::aspect_ratio(Self, Double) -> Self
 pub fn Node::basis(Self, Int32) -> Self
 pub fn Node::bg(Self, String) -> Self
 pub fn Node::border(Self, Int32, String) -> Self
@@ -84,6 +109,7 @@ pub fn Node::flex_row(Self) -> Self
 pub fn Node::flex_wrap(Self) -> Self
 pub fn Node::font_weight(Self, Int32) -> Self
 pub fn Node::gap(Self, Int32) -> Self
+pub fn Node::grid(Self, Int32) -> Self
 pub fn Node::grow(Self, Double) -> Self
 pub fn Node::h(Self, Int32) -> Self
 pub fn Node::h_full(Self) -> Self
@@ -93,6 +119,7 @@ pub fn Node::hover_color(Self, String) -> Self
 pub fn Node::items_center(Self) -> Self
 pub fn Node::items_end(Self) -> Self
 pub fn Node::items_start(Self) -> Self
+pub fn Node::items_stretch(Self) -> Self
 pub fn Node::justify_between(Self) -> Self
 pub fn Node::justify_center(Self) -> Self
 pub fn Node::justify_end(Self) -> Self
@@ -149,6 +176,7 @@ pub fn Node::w_percent(Self, Double) -> Self
 pub enum NodeKind {
   Element
   Text
+  Input
 }
 
 pub struct Style {
@@ -156,6 +184,8 @@ pub struct Style {
 }
 pub fn Style::absolute(Self) -> Unit
 pub fn Style::active_bg(Self, String) -> Unit
+pub fn Style::align_self(Self, String) -> Unit
+pub fn Style::aspect_ratio(Self, Double) -> Unit
 pub fn Style::bg(Self, String) -> Unit
 pub fn Style::border(Self, Int32, String) -> Unit
 pub fn Style::border_dashed(Self) -> Unit
@@ -173,6 +203,7 @@ pub fn Style::flex_wrap(Self) -> Unit
 pub fn Style::font_size(Self, Int32) -> Unit
 pub fn Style::font_weight(Self, Int32) -> Unit
 pub fn Style::gap(Self, Int32) -> Unit
+pub fn Style::grid(Self, Int32) -> Unit
 pub fn Style::height(Self, Int32) -> Unit
 pub fn Style::height_full(Self) -> Unit
 pub fn Style::height_percent(Self, Double) -> Unit
@@ -181,6 +212,7 @@ pub fn Style::hover_color(Self, String) -> Unit
 pub fn Style::items_center(Self) -> Unit
 pub fn Style::items_end(Self) -> Unit
 pub fn Style::items_start(Self) -> Unit
+pub fn Style::items_stretch(Self) -> Unit
 pub fn Style::justify_between(Self) -> Unit
 pub fn Style::justify_center(Self) -> Unit
 pub fn Style::justify_end(Self) -> Unit

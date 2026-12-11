@@ -26,17 +26,6 @@ fn key_down(app : App, event : @gpui.Event) -> Unit {
   let key = event.key
   let command = event.command()
   app.key_log = key + (if command { " (⌘)" } else { "" })
-  if app.editing {
-    match key {
-      "backspace" => app.backspace()
-      "enter" | "return" => app.add_todo()
-      "escape" => app.editing = false
-      _ => if !command && event.key_char != "" { app.type_char(event.key_char) }
-    }
-    if key == "escape" {
-      return
-    }
-  }
   if command {
     match key {
       "1" => app.tab = 0
@@ -44,15 +33,12 @@ fn key_down(app : App, event : @gpui.Event) -> Unit {
       "3" => app.tab = 2
       "4" => app.tab = 3
       "5" => app.tab = 4
+      "6" => app.tab = 5
       "t" => app.cycle_theme()
       _ => ()
     }
   }
   if key == "escape" {
-    if app.modal {
-      app.modal = false
-    } else {
-      app.editing = false
-    }
+    app.modal = false
   }
 }

@@ -7,6 +7,7 @@ pub struct Event {
   type_ : String
   key : String
   key_char : String
+  value : String
   button : Int32
   x : Double
   y : Double
@@ -28,6 +29,7 @@ pub fn Event::from_json(source : String) -> Event {
     type_: "",
     key: "",
     key_char: "",
+    value: "",
     button: 0,
     x: 0.0,
     y: 0.0,
@@ -52,6 +54,7 @@ pub fn Event::from_json(source : String) -> Event {
         type_: string_field(fields, "type"),
         key: string_field(fields, "key"),
         key_char: string_field(fields, "keyChar"),
+        value: string_field(fields, "value"),
         button: int_field(fields, "button"),
         x: double_field(fields, "x"),
         y: double_field(fields, "y"),

@@ -64,18 +64,23 @@ Tree constructors:
 
 ```moonbit
 @div(), @row(children), @column(children), @text(value),
-@text_view(value), @spacer(), @el(tag)
+@text_view(value), @input(value, placeholder), @image(src), @canvas(ops, w, h),
+@spacer(), @el(tag)
 ```
+
+Canvas ops are `@gpui.canvas_rect(x, y, w, h, color, radius=...)` and
+`@gpui.canvas_circle(cx, cy, r, color)` with coordinates as fractions of the
+canvas box.
 
 Builders on `Node`:
 
 - children: `child`, `children`
 - events: `on`, `on_click`, `on_mouse_down`, `on_mouse_up`, `on_mouse_move`,
   `on_hover`, `on_scroll`, `on_key_down`, `on_key_up`
-- layout: `flex_row`, `flex_col`, `flex_wrap`, `items_center`, `items_start`,
-  `items_end`, `justify_center`, `justify_start`, `justify_end`,
-  `justify_between`, `gap`, `row_gap`, `column_gap`, `grow`, `shrink`,
-  `basis`
+- layout: `flex_row`, `flex_col`, `flex_wrap`, `grid`, `items_center`,
+  `items_start`, `items_end`, `items_stretch`, `align_self`,
+  `justify_center`, `justify_start`, `justify_end`, `justify_between`, `gap`,
+  `row_gap`, `column_gap`, `grow`, `shrink`, `basis`, `aspect_ratio`
 - box: `p`, `px`, `py`, `pt`, `pr`, `pb`, `pl`, `m`, `mx`, `my`, `mt`, `mb`,
   `w`, `h`, `w_full`, `h_full`, `w_percent`, `h_percent`, `min_w`, `min_h`,
   `max_w`, `max_h`, `bg`, `color`, `border`, `rounded`, `shadow`, `opacity`
@@ -102,27 +107,29 @@ Events expose `kind()`, `target()`, `key`, `key_char`, `button`, `x`, `y`,
 
 ## Keyboard input
 
-The root element owns a GPUI `FocusHandle`, so key events arrive as
-`keyDown`/`keyUp` on the root. The demo uses this to implement a small text
-field: click the composer, type, Backspace deletes, Enter commits. This is a
-keyboard-capture field, not a full `EntityInputHandler` — there is no IME,
-selection, or clipboard integration yet.
+The root owns a GPUI `FocusHandle`, so app-level key events arrive as
+`keyDown`/`keyUp` on the root (used for `⌘1`–`⌘6`, `⌘T`, `Esc`).
+
+`@gpui.input` is a real focusable GPUI entity with its own `FocusHandle` and
+caret. Click it, type, Backspace deletes, Enter emits `submit`. It is not a
+full `EntityInputHandler` yet: no IME, selection, clipboard, or cursor
+movement by arrow keys.
 
 ## Demo
 
-`examples/demo` is a five-page app:
+`examples/demo` is a six-page app:
 
 - **Overview** — counter, stat cards, GPUI timer, activity log, modal
-- **Widgets** — keyboard-captured todo input, filters, progress segments,
+- **Widgets** — real input field, todo filters, progress segments,
   rounded/shadow/opacity swatches, hover/active buttons, scrolling list,
   absolute-positioned modal
+- **Canvas** — custom-painted bar chart, three-column grid, local PNG image
 - **Timeline** — keyboard focus report, laps, explanation
 - **Settings** — dark/light/nord themes, accent colors, window controls,
   font scale
 - **About** — what the binding offers and where it stops
 
-Keyboard: `⌘1`–`⌘5` switch pages, `⌘T` cycles the theme, `Esc` closes the modal
-or leaves the todo input.
+Keyboard: `⌘1`–`⌘6` switch pages, `⌘T` cycles the theme, `Esc` closes the modal.
 
 ## Comparison with `gmlewis/gpuix-svelte`
 
@@ -137,9 +144,9 @@ The developer experience differs sharply.
 | Iteration | edit `.svelte`, instant hot reload | rebuild Rust shim when ABI/style changes, relink MoonBit |
 | UI primitives | HTML tags mapped to GPUI, Svelte components | direct `gpui::Div`/text, hand-written fluent DSL |
 | Styling | CSS text (`<style>` or inline), CSS vars | typed builder methods serialized to JSON |
-| Components | `Scroller`, `Portal`, `Tooltip`, `Popover` ready-made | not yet; implement in the shim |
-| Text input | real `<input>` with Svelte binding | root key capture (demo), full input not yet |
-| Canvas / images / menus | via gpuix-svelte or Svelte | not bound yet |
+| Components | `Scroller`, `Portal`, `Tooltip`, `Popover` ready-made | scrolling, grid and modal built in; no tooltip/popover yet |
+| Text input | real `<input>` with Svelte binding | focusable input entity with caret; no IME/selection |
+| Canvas / images | via gpuix-svelte or Svelte | canvas ops and local PNGs bound |
 | Startup | Bun + Svelte startup | native, immediate |
 | Debugging | JS stack, Svelte devtools | Rust panics/linker errors plus MoonBit |
 | Best fit | fast UI iteration, rich components | smallest binary, direct GPUI, no JS |
@@ -155,8 +162,11 @@ surface.
   and windowing flags.
 - The tree is serialized to JSON every frame. It is fine for a demo; a
   retained/imperative tree API would be the next step for large apps.
-- No full text input, canvas, image, SVG, menu, dialog, drag-and-drop, animation
-  or accessibility bindings yet.
+- Text input has no IME, selection, clipboard, or arrow-key cursor movement.
+- SVG tinting, menus, dialogs, drag-and-drop, animation and accessibility are
+  not bound yet.
+- Image paths are resolved against the working directory, then against the
+  repository root; a packaged app should pass absolute paths.
 - GPUI elements are rebuilt every frame; stable element ids are used for
   interaction and scrolling.
 - The static library path in `examples/demo/moon.pkg` is relative to this

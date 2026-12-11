@@ -4,18 +4,21 @@
 // that tree, builds real GPUI elements, and sends input events back as JSON.
 // The callback boundary uses MoonBit `Bytes` objects (moonbit_make_bytes).
 
+use std::borrow::Cow;
 use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
 use std::ffi::{c_char, c_void, CStr};
 use std::slice;
 use std::time::Duration;
 
 use gpui::prelude::*;
 use gpui::{
-    div, px, relative, rgb, rgba, size, AnyElement, App, Application, Bounds, ClickEvent, Context,
-    CursorStyle, ElementId, EntityId, FocusHandle, FontWeight, Hsla, InteractiveElement,
-    IntoElement, Length,
-    MouseButton, ParentElement, Render, ScrollDelta, SharedString, Stateful, StatefulInteractiveElement,
-    Styled, Timer, TitlebarOptions, Window, WindowBounds, WindowOptions,
+    canvas, div, img, point, px, quad, relative, rgb, rgba, size, transparent_black,
+    AlignItems, AlignSelf, AnyElement, App, Application, AssetSource, Bounds, ClickEvent, Context,
+    CursorStyle, ElementId, Entity, EntityId, FocusHandle, FontWeight, Hsla,
+    InteractiveElement, IntoElement, KeyDownEvent, Length, MouseButton, ParentElement,
+    Render, ScrollDelta, SharedString, Stateful, StatefulInteractiveElement, Styled, Timer,
+    TitlebarOptions, Window, WindowBounds, WindowOptions,
 };
 use serde_json::{json, Value};
 
@@ -202,6 +205,7 @@ where
             "center" => el = el.items_center(),
             "start" => el = el.items_start(),
             "end" => el = el.items_end(),
+            "stretch" => el.style().align_items = Some(AlignItems::Stretch),
             _ => {}
         }
     }
@@ -342,12 +346,31 @@ where
     }
     if let Some(v) = s.get("fontSize").and_then(number) {
         el = el.text_size(px(v));
+        if s.get("lineHeight").is_none() {
+            el = el.line_height(px(v * 1.3));
+        }
     }
     if let Some(v) = s.get("fontWeight").and_then(weight) {
         el = el.font_weight(v);
     }
     if let Some(v) = s.get("lineHeight").and_then(|v| v.as_f64()) {
         el = el.line_height(px(v as f32));
+    }
+    if let Some(v) = s.get("alignSelf").and_then(|v| v.as_str()) {
+        el.style().align_self = match v {
+            "center" => Some(AlignSelf::Center),
+            "start" => Some(AlignSelf::Start),
+            "end" => Some(AlignSelf::End),
+            "stretch" => Some(AlignSelf::Stretch),
+            _ => None,
+        };
+    }
+    if let Some(v) = s.get("gridCols").and_then(|v| v.as_u64()) {
+        el = el.grid();
+        el.style().grid_cols = Some(v as u16);
+    }
+    if let Some(v) = s.get("aspectRatio").and_then(number) {
+        el.style().aspect_ratio = Some(v);
     }
     if let Some(v) = s.get("textAlign").and_then(|v| v.as_str()) {
         match v {
@@ -364,11 +387,18 @@ where
             el = el.cursor(CursorStyle::PointingHand);
         }
     }
-    if let Some(c) = s.get("hoverBackground").and_then(color) {
-        el = el.hover(move |style| style.bg(c));
-    }
-    if let Some(c) = s.get("hoverColor").and_then(color) {
-        el = el.hover(move |style| style.text_color(c));
+    let hover_bg = s.get("hoverBackground").and_then(color);
+    let hover_color = s.get("hoverColor").and_then(color);
+    if hover_bg.is_some() || hover_color.is_some() {
+        el = el.hover(move |mut style| {
+            if let Some(c) = hover_bg {
+                style = style.bg(c);
+            }
+            if let Some(c) = hover_color {
+                style = style.text_color(c);
+            }
+            style
+        });
     }
     if let Some(c) = s.get("activeBackground").and_then(color) {
         el = el.active(move |style| style.bg(c));
@@ -425,8 +455,138 @@ fn drain_actions(window: &mut Window, cx: &mut App) {
     }
 }
 
-fn build_node(node: &Value) -> AnyElement {
+fn sync_inputs(
+    node: &Value,
+    inputs: &mut HashMap<String, Entity<TextInput>>,
+    cx: &mut Context<Root>,
+) {
+    if node.get("kind").and_then(|v| v.as_str()) == Some("input") {
+        let id = node.get("id").and_then(|v| v.as_str()).unwrap_or("").to_owned();
+        let value = node.get("value").and_then(|v| v.as_str()).unwrap_or("").to_owned();
+        let placeholder = node
+            .get("placeholder")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_owned();
+        let style = node.get("style").cloned().unwrap_or_else(|| json!({}));
+        let entity = inputs.entry(id.clone()).or_insert_with(|| {
+            cx.new(|cx| {
+                TextInput::new(
+                    id.clone(),
+                    value.clone(),
+                    placeholder.clone(),
+                    style.clone(),
+                    cx,
+                )
+            })
+        });
+        entity.update(cx, |input, cx| input.sync(value, placeholder, style, cx));
+    }
+    if let Some(children) = node.get("children").and_then(|v| v.as_array()) {
+        for child in children {
+            sync_inputs(child, inputs, cx);
+        }
+    }
+}
+
+fn build_node(
+    node: &Value,
+    inputs: &HashMap<String, Entity<TextInput>>,
+) -> AnyElement {
     match node.get("kind").and_then(|v| v.as_str()).unwrap_or("element") {
+        "input" => {
+            let id = node.get("id").and_then(|v| v.as_str()).unwrap_or("");
+            match inputs.get(id) {
+                Some(entity) => entity.clone().into_any_element(),
+                None => div().into_any_element(),
+            }
+        }
+        "element" if node.get("tag").and_then(|v| v.as_str()) == Some("img") => {
+            let id = node.get("id").and_then(|v| v.as_str()).unwrap_or("").to_owned();
+            let src = node.get("data").and_then(|v| v.as_str()).unwrap_or("").to_owned();
+            let mut el: Stateful<gpui::Div> = div()
+                .id(ElementId::Name(id.into()))
+                .flex_col()
+                .overflow_hidden();
+            if let Some(style) = node.get("style") {
+                el = apply_style(el, style);
+            }
+            el.child(img(src).size_full()).into_any_element()
+        }
+        "element" if node.get("tag").and_then(|v| v.as_str()) == Some("canvas") => {
+            let id = node.get("id").and_then(|v| v.as_str()).unwrap_or("").to_owned();
+            let ops = node.get("data").cloned().unwrap_or_else(|| json!([]));
+            let mut el: Stateful<gpui::Div> = div()
+                .id(ElementId::Name(id.into()))
+                .flex_col()
+                .overflow_hidden();
+            if let Some(style) = node.get("style") {
+                el = apply_style(el, style);
+            }
+            let painted = canvas(
+                move |_, _, _| (),
+                move |bounds, _, window, _| {
+                    let width = f32::from(bounds.size.width);
+                    let height = f32::from(bounds.size.height);
+                    let origin_x = f32::from(bounds.origin.x);
+                    let origin_y = f32::from(bounds.origin.y);
+                    if let Some(ops) = ops.as_array() {
+                        for op in ops {
+                            let fx = op.get("x").and_then(|v| v.as_f64()).unwrap_or(0.0) as f32;
+                            let fy = op.get("y").and_then(|v| v.as_f64()).unwrap_or(0.0) as f32;
+                            let fw = op.get("w").and_then(|v| v.as_f64()).unwrap_or(0.0) as f32;
+                            let fh = op.get("h").and_then(|v| v.as_f64()).unwrap_or(0.0) as f32;
+                            let radius = op
+                                .get("radius")
+                                .and_then(|v| v.as_f64())
+                                .unwrap_or(0.0) as f32;
+                            let fill = op
+                                .get("color")
+                                .and_then(color)
+                                .unwrap_or_else(|| rgb(0xffffff).into());
+                            if op.get("type").and_then(|v| v.as_str()) == Some("circle") {
+                                let radius = radius * width.min(height);
+                                let cx = origin_x + width * (fx + fw * 0.5);
+                                let cy = origin_y + height * (fy + fh * 0.5);
+                                let circle = Bounds {
+                                    origin: point(px(cx - radius), px(cy - radius)),
+                                    size: size(px(radius * 2.0), px(radius * 2.0)),
+                                };
+                                window.paint_quad(quad(
+                                    circle,
+                                    px(radius),
+                                    fill,
+                                    px(0.),
+                                    transparent_black(),
+                                    Default::default(),
+                                ));
+                                continue;
+                            }
+                            let quad_bounds = Bounds {
+                                origin: point(
+                                    px(origin_x + width * fx),
+                                    px(origin_y + height * fy),
+                                ),
+                                size: size(px(width * fw), px(height * fh)),
+                            };
+                            let corner = px(
+                                radius * (width * fw).min(height * fh),
+                            );
+                            window.paint_quad(quad(
+                                quad_bounds,
+                                corner,
+                                fill,
+                                px(0.),
+                                transparent_black(),
+                                Default::default(),
+                            ));
+                        }
+                    }
+                },
+            )
+            .size_full();
+            el.child(painted).into_any_element()
+        }
         "text" => {
             let text = node.get("value").and_then(|v| v.as_str()).unwrap_or("");
             div()
@@ -454,7 +614,7 @@ fn build_node(node: &Value) -> AnyElement {
                         let text = child.get("value").and_then(|v| v.as_str()).unwrap_or("");
                         el = el.child(SharedString::from(text.to_owned()));
                     } else {
-                        el = el.child(build_node(child));
+                        el = el.child(build_node(child, inputs));
                     }
                 }
             }
@@ -581,9 +741,126 @@ fn build_node(node: &Value) -> AnyElement {
     }
 }
 
+struct TextInput {
+    id: String,
+    value: String,
+    placeholder: String,
+    style: Value,
+    focus: FocusHandle,
+}
+
+impl TextInput {
+    fn new(
+        id: String,
+        value: String,
+        placeholder: String,
+        style: Value,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        Self {
+            id,
+            value,
+            placeholder,
+            style,
+            focus: cx.focus_handle(),
+        }
+    }
+
+    fn sync(
+        &mut self,
+        value: String,
+        placeholder: String,
+        style: Value,
+        cx: &mut Context<Self>,
+    ) {
+        if self.placeholder != placeholder {
+            self.placeholder = placeholder;
+        }
+        if self.style != style {
+            self.style = style;
+            cx.notify();
+        }
+        if self.value != value {
+            self.value = value;
+            cx.notify();
+        }
+    }
+
+    fn edit(&mut self, value: String, cx: &mut Context<Self>) {
+        if self.value == value {
+            return;
+        }
+        self.value = value;
+        dispatch_event(&self.id, "change", json!({ "value": self.value }));
+        cx.notify();
+        request_root_notify(cx);
+    }
+
+    fn key(&mut self, event: &KeyDownEvent, _window: &mut Window, cx: &mut Context<Self>) {
+        let modifiers = event.keystroke.modifiers;
+        match event.keystroke.key.as_str() {
+            "backspace" => {
+                let mut value = self.value.clone();
+                value.pop();
+                self.edit(value, cx);
+            }
+            "enter" | "return" => {
+                dispatch_event(&self.id, "submit", json!({ "value": self.value }));
+                request_root_notify(cx);
+            }
+            _ => {
+                if !modifiers.control && !modifiers.platform {
+                    if let Some(ch) = event.keystroke.key_char.as_ref() {
+                        let mut value = self.value.clone();
+                        value.push_str(ch);
+                        self.edit(value, cx);
+                    }
+                }
+            }
+        }
+    }
+}
+
+impl Render for TextInput {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let focused = self.focus.is_focused(window);
+        let empty = self.value.is_empty();
+        let text = if empty && !focused {
+            self.placeholder.clone()
+        } else {
+            self.value.clone()
+        };
+        let color = if empty && !focused {
+            rgb(0x71717a)
+        } else {
+            rgb(0xededed)
+        };
+        let shown = format!("{}{}", text, if focused { "▏" } else { "" });
+        let mut el: Stateful<gpui::Div> = div()
+            .id(ElementId::Name(self.id.clone().into()))
+            .flex_row()
+            .items_center()
+            .track_focus(&self.focus)
+            .on_mouse_down(MouseButton::Left, cx.listener(|this, _, window, cx| {
+                window.focus(&this.focus);
+                cx.notify();
+            }))
+            .on_key_down(cx.listener(|this, event, window, cx| {
+                this.key(event, window, cx);
+            }))
+            .text_size(px(13.0))
+            .line_height(px(18.0))
+            .text_color(color)
+            .whitespace_nowrap();
+        el = apply_style(el, &self.style);
+        el.child(SharedString::from(shown))
+    }
+}
+
 struct Root {
     focus: FocusHandle,
     focused: bool,
+    inputs: HashMap<String, Entity<TextInput>>,
 }
 
 impl Render for Root {
@@ -595,6 +872,7 @@ impl Render for Root {
         }
         let json_text = call_view();
         let tree: Value = serde_json::from_str(&json_text).unwrap_or_else(|_| json!({}));
+        sync_inputs(&tree, &mut self.inputs, cx);
         let mut element: Stateful<gpui::Div> = div()
             .id(ElementId::Name("root".into()))
             .size_full()
@@ -610,7 +888,7 @@ impl Render for Root {
                     let text = child.get("value").and_then(|v| v.as_str()).unwrap_or("");
                     element = element.child(SharedString::from(text.to_owned()));
                 } else {
-                    element = element.child(build_node(child));
+                    element = element.child(build_node(child, &self.inputs));
                 }
             }
         }
@@ -649,6 +927,27 @@ impl Render for Root {
     }
 }
 
+struct FsAssets;
+
+impl AssetSource for FsAssets {
+    fn load(&self, path: &str) -> gpui::Result<Option<Cow<'static, [u8]>>> {
+        let direct = std::path::PathBuf::from(path);
+        let beside_repo = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../..")
+            .join(path);
+        for candidate in [direct, beside_repo] {
+            if let Ok(bytes) = std::fs::read(candidate) {
+                return Ok(Some(Cow::Owned(bytes)));
+            }
+        }
+        Ok(None)
+    }
+
+    fn list(&self, _path: &str) -> gpui::Result<Vec<SharedString>> {
+        Ok(Vec::new())
+    }
+}
+
 #[no_mangle]
 pub extern "C" fn gpui_run(
     title: *const c_char,
@@ -668,7 +967,9 @@ pub extern "C" fn gpui_run(
     EVENT.with(|slot| slot.set(Some((event, event_data))));
     let width = width as f32;
     let height = height as f32;
-    Application::new().run(move |cx: &mut App| {
+    Application::new()
+        .with_assets(FsAssets)
+        .run(move |cx: &mut App| {
         let bounds = Bounds::centered(None, size(px(width), px(height)), cx);
         let _ = cx.open_window(
             WindowOptions {
@@ -683,6 +984,7 @@ pub extern "C" fn gpui_run(
                 cx.new(|cx| Root {
                     focus: cx.focus_handle(),
                     focused: false,
+                    inputs: HashMap::new(),
                 })
             },
         );

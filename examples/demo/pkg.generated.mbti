@@ -22,7 +22,6 @@ pub struct App {
   mut count : Int32
   todos : Array[Todo]
   mut draft : String
-  mut editing : Bool
   mut filter : Int32
   mut theme : String
   mut accent : String
@@ -38,7 +37,6 @@ pub struct App {
 }
 pub fn App::accent_color(Self) -> String
 pub fn App::add_todo(Self) -> Unit
-pub fn App::backspace(Self) -> Unit
 pub fn App::cycle_theme(Self) -> Unit
 pub fn App::delete_todo(Self, Int32) -> Unit
 pub fn App::filtered(Self) -> Array[(Int32, Todo)]
@@ -54,7 +52,6 @@ pub fn App::set_theme(Self, String) -> Unit
 pub fn App::tick(Self) -> Unit
 pub fn App::toggle_timer(Self) -> Unit
 pub fn App::toggle_todo(Self, Int32) -> Unit
-pub fn App::type_char(Self, String) -> Unit
 pub fn App::view(Self) -> @gpui.Node
 
 pub struct Palette {

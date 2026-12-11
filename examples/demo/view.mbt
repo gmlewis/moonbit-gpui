@@ -14,6 +14,7 @@ fn muted(p : Palette, value : String, size : Int32) -> @gpui.Node {
 fn card(p : Palette, children : Array[@gpui.Node]) -> @gpui.Node {
   @gpui.div()
   .flex_col()
+  .items_stretch()
   .gap(10)
   .p(16)
   .bg(p.raised)
@@ -209,8 +210,8 @@ fn App::header(self : App, p : Palette) -> @gpui.Node {
 
 ///|
 fn App::sidebar(self : App, p : Palette) -> @gpui.Node {
-  let names = ["Overview", "Widgets", "Timeline", "Settings", "About"]
-  let icons = ["◈", "▦", "◔", "⚙", "ⓘ"]
+  let names = ["Overview", "Widgets", "Canvas", "Timeline", "Settings", "About"]
+  let icons = ["◈", "▦", "◫", "◔", "⚙", "ⓘ"]
   let items = []
   for index in 0..<names.length() {
     let active = self.tab == index
@@ -275,8 +276,9 @@ fn App::page(self : App, p : Palette) -> @gpui.Node {
   match self.tab {
     0 => self.overview(p)
     1 => self.widgets(p)
-    2 => self.timeline(p)
-    3 => self.settings(p)
+    2 => canvas_page(p)
+    3 => self.timeline(p)
+    4 => self.settings(p)
     _ => about(p)
   }
 }
@@ -287,7 +289,7 @@ fn App::overview(self : App, p : Palette) -> @gpui.Node {
     @gpui.div()
     .flex_row()
     .items_center()
-    .w_full()
+    .w(900)
     .child(
       vbox(
         [
@@ -441,37 +443,18 @@ fn App::log_nodes(self : App, p : Palette) -> Array[@gpui.Node] {
 
 ///|
 fn App::widgets(self : App, p : Palette) -> @gpui.Node {
-  let composer = @gpui.div()
-    .flex_row()
-    .items_center()
+  let composer = @gpui.input(
+      self.draft,
+      "Click and type a todo…",
+      on_change=Some(fn(event) { self.draft = event.value }),
+      on_submit=Some(fn(_) { self.add_todo() }),
+    )
     .grow(1.0)
     .px(11)
     .py(7)
     .bg(p.sunken)
-    .border(1, if self.editing { p.accent } else { p.line })
+    .border(1, p.line)
     .rounded(8)
-    .cursor_pointer()
-    .on_click(fn(_) {
-      self.editing = true
-      self.log("todo input focused")
-    })
-    .child(
-      @gpui.text_view(
-        if self.draft.is_empty() && !self.editing {
-          "Click and type a todo…"
-        } else {
-          self.draft + (if self.editing { "▏" } else { "" })
-        },
-      )
-      .text_size(13)
-      .text_color(
-        if self.draft.is_empty() && !self.editing {
-          p.faint
-        } else {
-          p.ink
-        },
-      ),
-    )
   let filters = hbox(
     [
       quiet_button(p, "All", fn(_) { self.filter = 0 }),
@@ -606,6 +589,110 @@ fn App::widgets(self : App, p : Palette) -> @gpui.Node {
         ],
         12,
       ),
+    ],
+    16,
+  )
+}
+
+///|
+fn canvas_page(p : Palette) -> @gpui.Node {
+  let ops = []
+  for index in 0..<5 {
+    ops.push(
+      @gpui.canvas_rect(
+        0.05,
+        0.2 + 0.18 * index.to_double(),
+        0.9,
+        0.002,
+        p.line,
+      ),
+    )
+  }
+  for index in 0..<16 {
+    let value = 0.12 + (index * 37 % 70).to_double() / 100.0
+    let color = match index % 3 {
+      0 => p.accent
+      1 => p.success
+      _ => p.warning
+    }
+    ops.push(
+      @gpui.canvas_rect(
+        0.07 + index.to_double() * 0.056,
+        0.92 - value,
+        0.038,
+        value,
+        color,
+        radius=0.012,
+      ),
+    )
+  }
+  for index in 0..<7 {
+    let x = 0.1 + index.to_double() * 0.13
+    ops.push(
+      @gpui.canvas_circle(
+        x,
+        0.92 - (0.12 + (index * 29 % 70).to_double() / 100.0),
+        0.012,
+        p.ink,
+      ),
+    )
+  }
+  let tiles = []
+  for index in 0..<6 {
+    let color = match index % 3 {
+      0 => p.accent
+      1 => p.success
+      _ => p.warning
+    }
+    tiles.push(
+      @gpui.div()
+      .w_full()
+      .h(54)
+      .rounded(10)
+      .bg(color)
+      .items_center()
+      .justify_center()
+      .child(
+        @gpui.text_view((index + 1).to_string())
+        .text_size(18)
+        .font_weight(700)
+        .text_color(p.accent_ink),
+      ),
+    )
+  }
+  vbox(
+    [
+      card(p, [
+        section_title(p, "Canvas", "custom painting from MoonBit commands"),
+        muted(
+          p, "Bars, grid lines and dots are rectangles and rounded quads painted by GPUI's canvas.",
+          12,
+        ),
+        @gpui.canvas(ops, 900, 240).w_full().rounded(10).bg(p.sunken),
+      ]),
+      hbox(
+        [
+          card(p, [
+            section_title(p, "Grid", "three columns"),
+            @gpui.div().grid(3).w_full().gap(10).children(tiles),
+          ]).grow(1.0),
+          card(p, [
+            section_title(p, "Image", "local PNG"),
+            @gpui.image("assets/moonbit-gpui-mascot.png", width=180, height=180).rounded(
+              20,
+            ),
+            muted(p, "The mascot, loaded from disk by GPUI.", 11),
+          ]).grow(1.0),
+        ],
+        12,
+      ),
+      card(p, [
+        section_title(p, "What is still missing", "the next shim functions"),
+        muted(
+          p, "SVG tinting, menus, dialogs, drag and drop, and full IME text input are not bound yet.",
+          12,
+        ),
+      ]),
     ],
     16,
   )

@@ -28,7 +28,6 @@ pub struct App {
   mut count : Int32
   todos : Array[Todo]
   mut draft : String
-  mut editing : Bool
   mut filter : Int32
   mut theme : String
   mut accent : String
@@ -55,7 +54,6 @@ pub fn App::new() -> App {
       { title: "Read a key on the root", done: false, },
     ],
     draft: "",
-    editing: false,
     filter: 0,
     theme: "dark",
     accent: "indigo",
@@ -224,7 +222,6 @@ pub fn App::add_todo(self : App) -> Unit {
   self.todos.push({ title, done: false, })
   self.log("todo added: " + title)
   self.draft = ""
-  self.editing = false
   self.toast = "Added “" + title + "”"
 }
 
@@ -302,20 +299,6 @@ pub fn App::tick(self : App) -> Unit {
   if self.timer_running {
     self.timer_ms = self.timer_ms + 100
     @gpui.after(100UL, 1L)
-  }
-}
-
-///|
-pub fn App::type_char(self : App, ch : String) -> Unit {
-  if self.editing {
-    self.draft = self.draft + ch
-  }
-}
-
-///|
-pub fn App::backspace(self : App) -> Unit {
-  if self.editing && !self.draft.is_empty() {
-    self.draft = self.draft[:self.draft.length() - 1].to_owned()
   }
 }
 

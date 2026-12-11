@@ -5,6 +5,7 @@
 pub enum NodeKind {
   Element
   Text
+  Input
 }
 
 ///|
@@ -13,6 +14,8 @@ pub struct Node {
   kind : NodeKind
   tag : String
   value : String
+  placeholder : String
+  mut data : @json.Json
   mut style : Style
   events : Array[(String, (Event) -> Unit)]
   children : Array[Node]
@@ -25,6 +28,8 @@ pub fn el(tag : String) -> Node {
     kind: Element,
     tag,
     value: "",
+    placeholder: "",
+    data: @json.Json::null(),
     style: Style::new(),
     events: [],
     children: [],
@@ -34,7 +39,16 @@ pub fn el(tag : String) -> Node {
 ///|
 /// A plain text run.
 pub fn text(value : String) -> Node {
-  { kind: Text, tag: "", value, style: Style::new(), events: [], children: [], }
+  {
+    kind: Text,
+    tag: "",
+    value,
+    placeholder: "",
+    data: @json.Json::null(),
+    style: Style::new(),
+    events: [],
+    children: [],
+  }
 }
 
 ///|
@@ -47,6 +61,119 @@ pub fn div() -> Node {
 /// A styled text element. Use its style methods for size and color.
 pub fn text_view(value : String) -> Node {
   div().child(text(value))
+}
+
+///|
+/// A single-line text field with a real GPUI focus handle and cursor.
+pub fn input(
+  value : String,
+  placeholder : String,
+  on_change~ : ((Event) -> Unit)? = None,
+  on_submit~ : ((Event) -> Unit)? = None,
+) -> Node {
+  let node = {
+    kind: Input,
+    tag: "",
+    value,
+    placeholder,
+    data: @json.Json::null(),
+    style: Style::new(),
+    events: [],
+    children: [],
+  }
+  match on_change {
+    Some(handler) => node.on("change", handler) |> ignore
+    None => ()
+  }
+  match on_submit {
+    Some(handler) => node.on("submit", handler) |> ignore
+    None => ()
+  }
+  node
+}
+
+///|
+/// An image from a local path.
+pub fn image(src : String, width~ : Int32 = 0, height~ : Int32 = 0) -> Node {
+  let node = el("img")
+  node.data = @json.Json::string(src)
+  if width > 0 {
+    node.w(width) |> ignore
+  }
+  if height > 0 {
+    node.h(height) |> ignore
+  }
+  node
+}
+
+///|
+/// One custom-paint instruction. Coordinates are fractions of the canvas.
+pub struct CanvasOp {
+  kind : String
+  x : Double
+  y : Double
+  w : Double
+  h : Double
+  color : String
+  radius : Double
+}
+
+///|
+pub fn canvas_rect(
+  x : Double,
+  y : Double,
+  w : Double,
+  h : Double,
+  color : String,
+  radius~ : Double = 0.0,
+) -> CanvasOp {
+  { kind: "rect", x, y, w, h, color, radius, }
+}
+
+///|
+pub fn canvas_circle(
+  cx : Double,
+  cy : Double,
+  r : Double,
+  color : String,
+) -> CanvasOp {
+  {
+    kind: "circle",
+    x: cx - r,
+    y: cy - r,
+    w: r * 2.0,
+    h: r * 2.0,
+    color,
+    radius: r,
+  }
+}
+
+///|
+fn CanvasOp::to_json(self : CanvasOp) -> @json.Json {
+  @json.Json::object(
+    [
+      ("type", @json.Json::string(self.kind)),
+      ("x", @json.Json::number(self.x)),
+      ("y", @json.Json::number(self.y)),
+      ("w", @json.Json::number(self.w)),
+      ("h", @json.Json::number(self.h)),
+      ("color", @json.Json::string(self.color)),
+      ("radius", @json.Json::number(self.radius)),
+    ]
+    |> Map::from_array,
+  )
+}
+
+///|
+/// A custom-painted canvas.
+pub fn canvas(ops : Array[CanvasOp], width : Int32, height : Int32) -> Node {
+  let node = el("canvas").w(width).h(height)
+  let items = []
+  for op in ops {
+    items.push(op.to_json())
+  }
+  node.data = @json.Json::array(items)
+  node
 }
 
 ///|
@@ -374,6 +501,27 @@ pub fn Node::flex_wrap(self : Node) -> Node {
 }
 
 ///|
+/// A CSS grid with this many columns.
+pub fn Node::grid(self : Node, columns : Int32) -> Node {
+  self.style.grid(columns)
+  self
+}
+
+///|
+/// Aligns this element inside its parent (`start`, `center`, `end`, `stretch`).
+pub fn Node::align_self(self : Node, value : String) -> Node {
+  self.style.align_self(value)
+  self
+}
+
+///|
+/// Preferred aspect ratio (width / height).
+pub fn Node::aspect_ratio(self : Node, value : Double) -> Node {
+  self.style.aspect_ratio(value)
+  self
+}
+
+///|
 /// Centers children on the cross axis.
 pub fn Node::items_center(self : Node) -> Node {
   self.style.items_center()
@@ -391,6 +539,13 @@ pub fn Node::items_start(self : Node) -> Node {
 /// Aligns children to the end.
 pub fn Node::items_end(self : Node) -> Node {
   self.style.items_end()
+  self
+}
+
+///|
+/// Stretches children across the cross axis.
+pub fn Node::items_stretch(self : Node) -> Node {
+  self.style.items_stretch()
   self
 }
 
@@ -625,6 +780,25 @@ pub fn Node::to_json(
         ]
         |> Map::from_array,
       )
+    Input => {
+      let events = []
+      for pair in self.events {
+        events.push(@json.Json::string(pair.0))
+        handlers.set(path + "|" + pair.0, pair.1)
+      }
+      @json.Json::object(
+        [
+          ("kind", @json.Json::string("input")),
+          ("id", @json.Json::string(path)),
+          ("value", @json.Json::string(self.value)),
+          ("placeholder", @json.Json::string(self.placeholder)),
+          ("style", self.style.to_json()),
+          ("events", @json.Json::array(events)),
+          ("children", @json.Json::array([])),
+        ]
+        |> Map::from_array,
+      )
+    }
     Element => {
       let events = []
       for pair in self.events {
@@ -643,6 +817,7 @@ pub fn Node::to_json(
           ("id", @json.Json::string(path)),
           ("tag", @json.Json::string(self.tag)),
           ("style", self.style.to_json()),
+          ("data", self.data),
           ("events", @json.Json::array(events)),
           ("children", @json.Json::array(children)),
         ]

@@ -200,6 +200,22 @@ pub fn Style::flex_wrap(self : Style) -> Unit {
 }
 
 ///|
+pub fn Style::grid(self : Style, columns : Int32) -> Unit {
+  self.text("display", "grid")
+  self.num("gridCols", columns.to_double())
+}
+
+///|
+pub fn Style::align_self(self : Style, value : String) -> Unit {
+  self.text("alignSelf", value)
+}
+
+///|
+pub fn Style::aspect_ratio(self : Style, value : Double) -> Unit {
+  self.num("aspectRatio", value)
+}
+
+///|
 pub fn Style::items_center(self : Style) -> Unit {
   self.text("alignItems", "center")
 }
@@ -212,6 +228,11 @@ pub fn Style::items_start(self : Style) -> Unit {
 ///|
 pub fn Style::items_end(self : Style) -> Unit {
   self.text("alignItems", "end")
+}
+
+///|
+pub fn Style::items_stretch(self : Style) -> Unit {
+  self.text("alignItems", "stretch")
 }
 
 ///|
