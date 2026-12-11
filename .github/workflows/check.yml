@@ -1,0 +1,85 @@
+name: check
+
+on:
+  push:
+    branches:
+      - master
+  pull_request:
+  workflow_dispatch:
+  # daily-tests.yml calls this workflow on its daily schedule, so the build
+  # steps are maintained in exactly one place.
+  workflow_call:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    # This package is native-only: examples/demo and examples/hello link the
+    # macOS frameworks (AppKit, Metal, CoreGraphics, ...) and the Rust shim
+    # built from native/gpui_shim. Ubuntu cannot link them.
+    runs-on: macos-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: cache MoonBit toolchain and dependencies
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.moon
+            .mooncakes
+          key: ${{ runner.os }}-moon-${{ hashFiles('moon.mod') }}
+          restore-keys: |
+            ${{ runner.os }}-moon-
+
+      - name: cache Rust dependencies and shim build
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            native/gpui_shim/target
+          key: ${{ runner.os }}-cargo-${{ hashFiles('native/gpui_shim/Cargo.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-cargo-
+
+      - name: install MoonBit
+        run: |
+          /bin/bash -c "$(curl -fsSL https://cli.moonbitlang.com/install/unix.sh)"
+          echo "$HOME/.moon/bin" >> "$GITHUB_PATH"
+
+      - name: moon version
+        run: |
+          moon version --all
+          moonrun --version
+
+      - name: rust version
+        run: |
+          rustup update stable
+          rustc --version
+          cargo --version
+
+      - name: moon update
+        run: moon update
+
+      - name: moon check
+        run: moon check
+
+      - name: moon info
+        run: |
+          moon info
+          git diff --exit-code
+
+      - name: build Rust shim
+        run: cargo build --release --manifest-path native/gpui_shim/Cargo.toml
+
+      - name: moon test
+        run: moon test -j 12 --deny-warn
+
+      - name: format check
+        run: moon fmt --check
