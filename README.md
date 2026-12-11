@@ -1,6 +1,6 @@
 # gmlewis/gpui (experimental)
 
-![MoonBit × gpui](assets/moonbit-gpuix-mascot.png)
+![MoonBit × gpui](assets/moonbit-gpui-mascot.png)
 
 Pure MoonBit bindings for [Zed's `gpui`](https://crates.io/crates/gpui):
 native desktop windows, GPU-rendered by GPUI, compiled with
