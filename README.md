@@ -32,7 +32,9 @@ input events back to MoonBit.
 
 ## Requirements
 
-- MoonBit with the native backend.
+- MoonBit with the native backend. Builds must run from the repository
+  root; the `moon.pkg` files reference the shim via the `tools/mooncc.sh`
+  link wrapper.
 - A Rust toolchain (`cargo`), Rust 1.100 or newer (gpui 0.3 uses
   `str::trim_prefix`, stabilized in 1.100). `native/gpui_shim/rust-toolchain.toml`
   pins the 1.100 channel, so rustup installs it on the first build.
@@ -40,16 +42,28 @@ input events back to MoonBit.
 - The ABI contract between MoonBit and the shim is documented in
   [`ABI.md`](ABI.md); module authors should read it before changing either
   side. `abi_version()` and `gpui_version()` expose the live values.
-- macOS for the current link flags (AppKit, Metal, CoreGraphics, ...). The
-  shim is portable in principle; the frameworks in `examples/demo/moon.pkg`
-  are the macOS set.
+
+### Platform support
+
+| Platform | Status | Notes |
+| --- | --- | --- |
+| macOS (Apple Silicon / Intel) | ✅ supported | Primary target. Builds and runs the demo out of the box. |
+| Linux (Wayland) | ✅ builds | Uses gpui's Wayland backend. Runtime needs `libxkbcommon` and a Vulkan driver (`mesa-vulkan-drivers` or a GPU driver). Build needs `build-essential` and `libxkbcommon-dev`. See below. |
+| Linux (X11) | ❌ unavailable | gpui 0.3's X11 backend depends on `zed-xim =0.3.0`, which no longer exists on crates.io, so the backend cannot be built. Use a Wayland session (XWayland covers X11 apps). |
+| Windows | ❌ blocked upstream | The Rust shim contains no macOS-specific code and gpui has a full Windows backend, but the MoonBit toolchain itself has no Windows build yet (only macOS and Linux), so MoonBit apps cannot be built or shipped for Windows today. The shim is kept build-clean for Windows so the day MoonBit supports it, only packaging remains. |
 
 ## Build and run
 
 ```bash
 ./build.sh                 # builds the Rust shim, then moon build --target native
-moon run examples/demo     # or ./run.sh
+./run.sh                   # build + bundle + open the demo as a proper .app
+moon run examples/demo     # run the unbundled binary (generic dock icon)
 ```
+
+`./run.sh` produces `_build/apps/MoonBit GPUI Demo.app` (and the matching
+Hello example) with a proper icon, menu name and activation, then opens it.
+Launching a bare `examples/demo/demo.exe` works, but macOS shows a generic
+icon for it; the bundle is the supported way to run it day to day.
 
 ```bash
 moon check -d
@@ -60,11 +74,37 @@ moon test -j 12 --deny-warn
 track changes to the Rust static library, so without that step the app can
 silently run stale code.
 
+### Linux
+
+Ubuntu/Debian dependencies:
+
+```bash
+sudo apt-get install -y build-essential pkg-config libxkbcommon-dev \
+  libwayland-dev libvulkan-dev
+```
+
+Then build and run as usual:
+
+```bash
+./build.sh
+./_build/native/debug/build/examples/demo/demo.exe
+```
+
+Notes:
+
+- Only Wayland sessions are supported (see the table above). Under an X11
+  session the app will not start.
+- Rendering uses wgpu; you need a Vulkan-capable driver (any reasonably
+  recent Intel/AMD/NVIDIA driver, or `mesa-vulkan-drivers` + `lavapipe` on
+  VMs).
+
 ### Using the package in your own project
 
-Import the module and link the shim static library. The link flags are in
-[`examples/demo/moon.pkg`](examples/demo/moon.pkg); copy them and point `-L` at
-the built static library (`native/gpui_shim/target/release` in this checkout).
+Import the module and point the native linker at the shim via
+`tools/mooncc.sh` (see [`examples/demo/moon.pkg`](examples/demo/moon.pkg));
+the script adds the right `-L`/`-l` flags for your OS when MoonBit links the
+final binary. You can also inline the flags yourself — see the script for the
+macOS and Linux sets.
 
 A minimal app:
 
@@ -632,8 +672,8 @@ carries Open… (⌘O), Save (⌘S), Save As… (⇧⌘S) and Quit (⌘Q).
 
 ## Limitations
 
-- macOS link flags only. Linux and Windows need their own framework and
-  windowing flags.
+- Linux (Wayland) and macOS are supported; see the platform table above.
+  Windows is blocked on the MoonBit toolchain adding a Windows target.
 - The whole tree is serialized to JSON every frame. This is simple and fine
   for typical desktop UI; very large retained trees would benefit from an
   imperative API.
@@ -658,8 +698,8 @@ carries Open… (⌘O), Save (⌘S), Save As… (⇧⌘S) and Quit (⌘Q).
   Displays report id and bounds only.
 - GPUI elements are rebuilt each frame; stable element ids carry interaction,
   focus, scrolling and animation state.
-- The static library path in `examples/demo/moon.pkg` is relative to this
-  repository. A published app must provide its own link path.
+- The static library path baked into `tools/mooncc.sh` is relative to this
+  repository. A published app must point `cc` at its own copy of the shim.
 - IME behavior depends on the platform input method installed on the machine.
 - Font features are limited to disabling `calt` ligatures; arbitrary OpenType
   feature tags are not exposed.
@@ -683,7 +723,9 @@ examples/demo/components.mbt  checkbox, slider, progress, measured scrollbar,
                             anchored tooltip, data tables, tree, keyboard list
 examples/hello/             minimal counter smoke test
 assets/                     mascot PNG and tintable logo SVG
-build.sh, run.sh            shim build and native run
+build.sh, run.sh            shim build; run builds the .app bundles and opens them
+tools/mooncc.sh             MoonBit-native `cc` wrapper (per-OS link flags)
+tools/make-app.sh           macOS .app bundler for the examples
 update.sh                   update, format, check, test, build
 test-all.sh                 build and test
 ```

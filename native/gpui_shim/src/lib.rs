@@ -1273,8 +1273,17 @@ fn apply_svg_style(mut el: gpui::Svg, style: &Value) -> gpui::Svg {
     el
 }
 
+
+fn animation_spec(node: &Value) -> Option<&Value> {
+    // Preferred location: inside the style object (where MoonBit emits it).
+    // Fall back to the top level for forwards compatibility.
+    node.get("style")
+        .and_then(|style| style.get("animation"))
+        .or_else(|| node.get("animation"))
+}
+
 fn animation_of(node: &Value) -> Option<Animation> {
-    let spec = node.get("animation")?.as_object()?;
+    let spec = animation_spec(node)?.as_object()?;
     let duration_ms = spec.get("durationMs").and_then(|v| v.as_f64()).unwrap_or(600.0);
     let pulse = spec.get("pulse").and_then(|v| v.as_bool()).unwrap_or(false);
     let ease = spec.get("easing").and_then(|v| v.as_str()).unwrap_or("linear");
@@ -1289,7 +1298,7 @@ fn animation_of(node: &Value) -> Option<Animation> {
 }
 
 fn animation_bounds(node: &Value) -> (f32, f32) {
-    let spec = node.get("animation").and_then(|v| v.as_object());
+    let spec = animation_spec(node).and_then(|v| v.as_object());
     match spec {
         Some(spec) => (
             spec.get("fromOpacity").and_then(|v| v.as_f64()).unwrap_or(0.0) as f32,
@@ -1300,7 +1309,7 @@ fn animation_bounds(node: &Value) -> (f32, f32) {
 }
 
 fn animation_is_pulse(node: &Value) -> bool {
-    node.get("animation")
+    animation_spec(node)
         .and_then(|v| v.as_object())
         .and_then(|spec| spec.get("pulse"))
         .and_then(|v| v.as_bool())
@@ -4592,13 +4601,20 @@ fn open_window_value(cx: &mut App, value: &Value) -> u64 {
             },
         );
     });
-    let _ = cx.open_window(options, move |window, cx| {
+    let open_task = cx.open_window(options, move |window, cx| {
         let handle = window.window_handle();
         WINDOWS.with(|windows| {
             windows.borrow_mut().insert(window_id, handle);
         });
         cx.new(move |cx| Root::new(window_id, cx))
     });
+    // Surface window-creation failures instead of dropping them silently.
+    cx.spawn(async move |_cx| {
+        if let Err(error) = open_task.await {
+            eprintln!("[gpui] failed to open window: {error:#}");
+        }
+    })
+    .detach();
     window_id
 }
 

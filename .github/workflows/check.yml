@@ -18,14 +18,19 @@ permissions:
   contents: read
 
 jobs:
-  build:
-    # This package is native-only: examples/demo and examples/hello link the
-    # macOS frameworks (AppKit, Metal, CoreGraphics, ...) and the Rust shim
-    # built from native/gpui_shim. Ubuntu cannot link them.
-    runs-on: macos-latest
+  linux:
+    # Linux (Wayland) is the only CI platform. macOS and Windows are not
+    # exercised in CI; see README for local build instructions.
+    runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
+
+      - name: install system dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential pkg-config \
+            libxkbcommon-dev libwayland-dev libvulkan-dev
 
       - name: cache MoonBit toolchain and dependencies
         uses: actions/cache@v4
@@ -83,3 +88,6 @@ jobs:
 
       - name: format check
         run: moon fmt --check
+
+      - name: build examples
+        run: moon build --target native

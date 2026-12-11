@@ -9,10 +9,44 @@ rust-version = "1.100"
 crate-type = ["staticlib"]
 
 [dependencies]
+# Base dependency set for all platforms. The `font-kit` feature enables the
+# font-kit text system everywhere (matching gpui's own default).
 gpui = { version = "0.3.0", default-features = false, features = ["font-kit"] }
 # gpui 0.3 moved the windowing backends out of the gpui crate; gpui_platform
 # picks the backend for the current target and provides `application()`.
-gpui_platform = { version = "0.3.0", default-features = false, features = ["runtime_shaders", "font-kit"] }
+# Notes on platform-specific features (declared in the target tables below):
+# - Linux builds enable the Wayland backend (`wayland`). The X11 backend is
+#   not buildable from crates.io as published: its `xim` dependency
+#   (zed-xim =0.3.0) no longer exists on the registry. Use a Wayland session
+#   (Xwayland covers X11 applications).
+# - Windows builds enable `windows-manifest`, which embeds a manifest with
+#   PerMonitorV2 DPI awareness and common-controls v6 via embed-resource.
+gpui_platform = { version = "0.3.0", default-features = false, features = [
+  "runtime_shaders",
+  "font-kit",
+] }
 serde_json = "1"
 # gpui 0.2 re-exported smol::Timer; 0.3 no longer does.
 smol = "2"
+
+[target.'cfg(any(target_os = "linux", target_os = "freebsd"))'.dependencies.gpui]
+version = "0.3.0"
+default-features = false
+features = ["font-kit", "wayland"]
+
+[target.'cfg(any(target_os = "linux", target_os = "freebsd"))'.dependencies.gpui_platform]
+version = "0.3.0"
+default-features = false
+features = [
+  "runtime_shaders",
+  "font-kit",
+  "wayland",
+]
+
+# Windows needs gpui's `windows-manifest` feature, which embeds a manifest
+# (DPI awareness, common controls) via embed-resource. The resource compiler
+# ships with the Windows SDK / llvm-rc, so this only works on Windows hosts.
+[target.'cfg(windows)'.dependencies.gpui]
+version = "0.3.0"
+default-features = false
+features = ["font-kit", "windows-manifest"]
