@@ -1,2 +1,4 @@
 _build/
 target/
+!README.md
+*.md
