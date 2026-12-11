@@ -8,6 +8,22 @@ import {
 // Values
 pub fn after(UInt64, Int64) -> Unit
 
+pub fn anchored(Node, Double, Double, corner? : String, offset_x? : Double, offset_y? : Double, snap? : Bool, priority? : Int32) -> Node
+
+pub fn animation(Int64, Int32, String) -> Unit
+
+pub fn animation_pause(Int64) -> Unit
+
+pub fn animation_phase(Int64) -> Double
+
+pub fn animation_resume(Int64) -> Unit
+
+pub fn animation_state(Int64) -> @json.Json
+
+pub fn animation_stop(Int64) -> Unit
+
+pub fn bind_keys(String) -> Unit
+
 pub fn blur() -> Unit
 
 pub fn canvas(Array[CanvasOp], Int32, Int32) -> Node
@@ -16,17 +32,39 @@ pub fn canvas_circle(Double, Double, Double, String) -> CanvasOp
 
 pub fn canvas_line(Double, Double, Double, Double, String, thickness? : Double) -> CanvasOp
 
+pub fn canvas_path(Array[@json.Json], fill? : String, stroke? : String, width? : Double, dash? : Array[Double]) -> CanvasPath
+
+pub fn canvas_paths(Array[CanvasPath], Int32, Int32) -> Node
+
 pub fn canvas_rect(Double, Double, Double, Double, String, radius? : Double) -> CanvasOp
 
 pub fn canvas_text(Double, Double, String, String, size? : Double) -> CanvasOp
 
 pub fn close_window() -> Unit
 
+pub fn close_window_id(Int64) -> Unit
+
 pub fn column(Array[Node]) -> Node
+
+pub fn deferred(Node, priority? : Int32) -> Node
+
+pub fn delay(Int64, Int32) -> Unit
+
+pub fn delay_cancel(Int64) -> Unit
+
+pub fn displays() -> Array[Display]
 
 pub fn div() -> Node
 
 pub fn drag_payload(String) -> @json.Json
+
+pub fn easing_at(String, Double) -> Double
+
+pub fn editor(String, String, on_change? : ((Event) -> Unit)?, on_submit? : ((Event) -> Unit)?) -> Node
+
+pub fn editor_redo(String) -> Unit
+
+pub fn editor_undo(String) -> Unit
 
 pub fn el(String) -> Node
 
@@ -42,7 +80,17 @@ pub fn get_version() -> String
 
 pub fn image(String, width? : Int32, height? : Int32) -> Node
 
+pub fn image_with(String, Node, Node) -> Node
+
 pub fn input(String, String, on_change? : ((Event) -> Unit)?, on_submit? : ((Event) -> Unit)?) -> Node
+
+pub fn is_active() -> Bool
+
+pub fn is_fullscreen() -> Bool
+
+pub fn is_maximized() -> Bool
+
+pub fn is_minimized() -> Bool
 
 pub fn list(String, Int32, (Int32) -> Node) -> Node
 
@@ -52,17 +100,45 @@ pub fn menu(String, Array[MenuEntry]) -> Menu
 
 pub fn menu_action(String, Int32) -> MenuEntry
 
+pub fn menu_action_with_key(String, Int32, String) -> MenuEntry
+
 pub fn menu_separator() -> MenuEntry
 
 pub fn menu_submenu(Menu) -> MenuEntry
 
 pub fn minimize() -> Unit
 
+pub fn new_path(request_id~ : Int64, directory? : String, suggested_name? : String) -> Unit
+
+pub fn open_paths(request_id~ : Int64, files? : Bool, directories? : Bool, multiple? : Bool, prompt? : String) -> Unit
+
+pub fn open_window(RunOptions) -> Unit
+
 pub fn paragraph(String) -> Node
+
+pub fn path_arc(Double, Double, Double, Bool, Bool, Double, Double) -> @json.Json
+
+pub fn path_close() -> @json.Json
+
+pub fn path_cubic(Double, Double, Double, Double, Double, Double) -> @json.Json
+
+pub fn path_line(Double, Double) -> @json.Json
+
+pub fn path_move(Double, Double) -> @json.Json
+
+pub fn path_quad(Double, Double, Double, Double) -> @json.Json
+
+pub fn primary_display() -> Display?
 
 pub fn prompt(String, String, String, Array[String], Int64) -> Unit
 
 pub fn quit() -> Unit
+
+pub fn read_clipboard() -> String
+
+pub fn request_clipboard() -> Unit
+
+pub fn resize_window(Int32, Int32) -> Unit
 
 pub fn row(Array[Node]) -> Node
 
@@ -70,25 +146,55 @@ pub fn run(() -> Node, (Event) -> Unit, title? : String, width? : Int32, height?
 
 pub fn run_with_options(() -> Node, (Event) -> Unit, RunOptions) -> Unit
 
+pub fn scale_factor() -> Double
+
 pub fn scroll_offset(String) -> (Double, Double)
 
 pub fn scroll_to(String, Double, Double) -> Unit
 
 pub fn scroll_to_index(String, Int32) -> Unit
 
+pub fn set_bounds(Double, Double, Double, Double) -> Unit
+
+pub fn set_fullscreen(Bool) -> Unit
+
+pub fn set_maximized(Bool) -> Unit
+
 pub fn set_menus(Array[Menu]) -> Unit
+
+pub fn set_minimized(Bool) -> Unit
 
 pub fn set_title(String) -> Unit
 
 pub fn spacer() -> Node
 
+pub fn span(String, color? : String, bold? : Bool, italic? : Bool, underline? : Bool, strikethrough? : Bool, background? : String) -> TextSpan
+
 pub fn svg(String, color? : String, width? : Int32, height? : Int32) -> Node
 
 pub fn text(String) -> Node
 
+pub fn text_runs(Array[TextSpan]) -> Node
+
 pub fn text_view(String) -> Node
 
+pub fn tick(Int64, Int32) -> Unit
+
+pub fn tick_stop(Int64) -> Unit
+
 pub fn toggle_fullscreen() -> Unit
+
+pub fn window_bounds() -> (Double, Double, Double, Double)
+
+pub fn window_id() -> Int64
+
+pub fn window_info() -> WindowInfo
+
+pub fn window_tag() -> String
+
+pub fn window_title() -> String
+
+pub fn write_clipboard(String) -> Unit
 
 // Errors
 
@@ -105,7 +211,24 @@ pub struct CanvasOp {
   size : Double
 }
 
+pub struct CanvasPath {
+  commands : Array[@json.Json]
+  fill : String
+  stroke : String
+  width : Double
+  dash : Array[Double]
+}
+
+pub struct Display {
+  id : Int32
+  x : Double
+  y : Double
+  width : Double
+  height : Double
+}
+
 pub struct Event {
+  window_id : Int64
   id : String
   type_ : String
   key : String
@@ -122,6 +245,7 @@ pub struct Event {
   alt : Bool
   cmd : Bool
   timer_id : Int64
+  timer_kind : String
   menu_id : Int32
   prompt_id : Int64
   answer : Int32
@@ -129,21 +253,42 @@ pub struct Event {
   height : Double
   focused_id : String
   payload : String
+  request_id : Int64
+  paths : Array[String]
+  path : String
+  cancelled : Bool
+  action_name : String
+  cursor : Int32
+  anchor : Int32
+  selected : String
+  lines : Int32
+  mouse_event : String
+  box_w : Double
+  box_h : Double
+  clipboard : String
 }
+pub fn Event::action_name(Self) -> String
+pub fn Event::cancelled(Self) -> Bool
 pub fn Event::command(Self) -> Bool
 pub fn Event::from_json(String) -> Self
 pub fn Event::kind(Self) -> String
+pub fn Event::path(Self) -> String
+pub fn Event::paths(Self) -> Array[String]
 pub fn Event::payload_json(Self) -> @json.Json
 pub fn Event::payload_text(Self) -> String
+pub fn Event::request_id(Self) -> Int64
 pub fn Event::target(Self) -> String
+pub fn Event::window_id(Self) -> Int64
 
 pub struct Menu {
   name : String
   entries : Array[MenuEntry]
 }
+pub fn Menu::to_json(Self) -> @json.Json
 
 pub enum MenuEntry {
   MenuAction(String, Int32)
+  MenuActionWithKey(String, Int32, String)
   MenuSeparator
   MenuSubmenu(Menu)
 }
@@ -162,12 +307,13 @@ pub struct Node {
 }
 pub fn Node::absolute(Self) -> Self
 pub fn Node::active_bg(Self, String) -> Self
+pub fn Node::active_style(Self, String, @json.Json) -> Self
 pub fn Node::align_self(Self, String) -> Self
 pub fn Node::animate_opacity(Self, Double, Double, duration_ms? : Int32, easing? : String) -> Self
 pub fn Node::aspect_ratio(Self, Double) -> Self
 pub fn Node::basis(Self, Int32) -> Self
 pub fn Node::bg(Self, String) -> Self
-pub fn Node::bg_gradient(Self, Double, String, String) -> Self
+pub fn Node::bg_gradient(Self, Double, String, String, color_space? : String) -> Self
 pub fn Node::border(Self, Int32, String) -> Self
 pub fn Node::border_bottom(Self, Int32) -> Self
 pub fn Node::border_color(Self, String) -> Self
@@ -178,6 +324,7 @@ pub fn Node::border_top(Self, Int32) -> Self
 pub fn Node::bottom(Self, Int32) -> Self
 pub fn Node::child(Self, Self) -> Self
 pub fn Node::children(Self, Array[Self]) -> Self
+pub fn Node::col_span(Self, Int32) -> Self
 pub fn Node::column_gap(Self, Int32) -> Self
 pub fn Node::cursor(Self, String) -> Self
 pub fn Node::cursor_pointer(Self) -> Self
@@ -188,17 +335,20 @@ pub fn Node::flex_col(Self) -> Self
 pub fn Node::flex_row(Self) -> Self
 pub fn Node::flex_wrap(Self) -> Self
 pub fn Node::focus_ring(Self, String, width? : Int32) -> Self
+pub fn Node::focus_style(Self, String, @json.Json) -> Self
 pub fn Node::focusable(Self, tab_index? : Int32, tab_stop? : Bool) -> Self
 pub fn Node::font_family(Self, String) -> Self
 pub fn Node::font_weight(Self, Int32) -> Self
 pub fn Node::gap(Self, Int32) -> Self
 pub fn Node::grid(Self, Int32) -> Self
+pub fn Node::grid_rows(Self, Int32) -> Self
 pub fn Node::grow(Self, Double) -> Self
 pub fn Node::h(Self, Int32) -> Self
 pub fn Node::h_full(Self) -> Self
 pub fn Node::h_percent(Self, Double) -> Self
 pub fn Node::hover_bg(Self, String) -> Self
 pub fn Node::hover_color(Self, String) -> Self
+pub fn Node::hover_style(Self, String, @json.Json) -> Self
 pub fn Node::italic(Self) -> Self
 pub fn Node::items_center(Self) -> Self
 pub fn Node::items_end(Self) -> Self
@@ -232,12 +382,14 @@ pub fn Node::on_key_up(Self, (Event) -> Unit) -> Self
 pub fn Node::on_mouse_down(Self, (Event) -> Unit) -> Self
 pub fn Node::on_mouse_move(Self, (Event) -> Unit) -> Self
 pub fn Node::on_mouse_up(Self, (Event) -> Unit) -> Self
+pub fn Node::on_mouse_window(Self, String) -> Self
 pub fn Node::on_scroll(Self, (Event) -> Unit) -> Self
 pub fn Node::opacity(Self, Double) -> Self
 pub fn Node::overflow_hidden(Self) -> Self
 pub fn Node::overflow_x_scroll(Self) -> Self
 pub fn Node::overflow_y_scroll(Self) -> Self
 pub fn Node::p(Self, Int32) -> Self
+pub fn Node::pattern_slash(Self, String, width? : Double, interval? : Double) -> Self
 pub fn Node::pb(Self, Int32) -> Self
 pub fn Node::pl(Self, Int32) -> Self
 pub fn Node::pr(Self, Int32) -> Self
@@ -248,27 +400,34 @@ pub fn Node::py(Self, Int32) -> Self
 pub fn Node::relative(Self) -> Self
 pub fn Node::right(Self, Int32) -> Self
 pub fn Node::rounded(Self, Int32) -> Self
+pub fn Node::rounded_corners(Self, Int32, Int32, Int32, Int32) -> Self
 pub fn Node::row_gap(Self, Int32) -> Self
+pub fn Node::row_span(Self, Int32) -> Self
 pub fn Node::shadow(Self, String) -> Self
 pub fn Node::shrink(Self, Double) -> Self
 pub fn Node::strikethrough(Self) -> Self
+pub fn Node::strikethrough_style(Self, color? : String, thickness? : Double) -> Self
 pub fn Node::style(Self, Style) -> Self
 pub fn Node::style_key(Self, String, @json.Json) -> Self
 pub fn Node::text_center(Self) -> Self
 pub fn Node::text_color(Self, String) -> Self
+pub fn Node::text_overflow_truncate(Self) -> Self
 pub fn Node::text_right(Self) -> Self
 pub fn Node::text_size(Self, Int32) -> Self
 pub fn Node::to_json(Self, Map[String, (Event) -> Unit], String) -> @json.Json
 pub fn Node::top(Self, Int32) -> Self
 pub fn Node::underline(Self) -> Self
+pub fn Node::underline_style(Self, color? : String, thickness? : Double, wavy? : Bool) -> Self
 pub fn Node::w(Self, Int32) -> Self
 pub fn Node::w_full(Self) -> Self
 pub fn Node::w_percent(Self, Double) -> Self
+pub fn Node::white_space(Self, String) -> Self
 
 pub enum NodeKind {
   Element
   Text
   Input
+  Editor
 }
 
 pub struct RunOptions {
@@ -289,11 +448,14 @@ pub struct RunOptions {
   mut background : String
   mut app_id : String
   mut decorations : String
+  mut kind : String
+  mut tag : String
 }
 pub fn RunOptions::app_id(Self, String) -> Self
 pub fn RunOptions::background(Self, String) -> Self
 pub fn RunOptions::decorations(Self, String) -> Self
 pub fn RunOptions::focus(Self, Bool) -> Self
+pub fn RunOptions::kind(Self, String) -> Self
 pub fn RunOptions::min_size(Self, Int32, Int32) -> Self
 pub fn RunOptions::minimizable(Self, Bool) -> Self
 pub fn RunOptions::movable(Self, Bool) -> Self
@@ -302,19 +464,22 @@ pub fn RunOptions::position(Self, Int32, Int32) -> Self
 pub fn RunOptions::resizable(Self, Bool) -> Self
 pub fn RunOptions::show(Self, Bool) -> Self
 pub fn RunOptions::size(Self, Int32, Int32) -> Self
+pub fn RunOptions::tag(Self, String) -> Self
 pub fn RunOptions::title(Self, String) -> Self
 pub fn RunOptions::titlebar(Self, String) -> Self
+pub fn RunOptions::to_json(Self) -> @json.Json
 
 pub struct Style {
   props : Map[String, @json.Json]
 }
 pub fn Style::absolute(Self) -> Unit
 pub fn Style::active_bg(Self, String) -> Unit
+pub fn Style::active_style(Self, String, @json.Json) -> Unit
 pub fn Style::align_self(Self, String) -> Unit
 pub fn Style::animate_opacity(Self, Double, Double, Int32, String) -> Unit
 pub fn Style::aspect_ratio(Self, Double) -> Unit
 pub fn Style::bg(Self, String) -> Unit
-pub fn Style::bg_gradient(Self, Double, String, String) -> Unit
+pub fn Style::bg_gradient(Self, Double, String, String, color_space? : String) -> Unit
 pub fn Style::bool(Self, String, Bool) -> Unit
 pub fn Style::border(Self, Int32, String) -> Unit
 pub fn Style::border_bottom(Self, Int32) -> Unit
@@ -324,6 +489,7 @@ pub fn Style::border_left(Self, Int32) -> Unit
 pub fn Style::border_right(Self, Int32) -> Unit
 pub fn Style::border_top(Self, Int32) -> Unit
 pub fn Style::bottom(Self, Int32) -> Unit
+pub fn Style::col_span(Self, Int32) -> Unit
 pub fn Style::color(Self, String) -> Unit
 pub fn Style::column_gap(Self, Int32) -> Unit
 pub fn Style::cursor(Self, String) -> Unit
@@ -337,17 +503,20 @@ pub fn Style::flex_row(Self) -> Unit
 pub fn Style::flex_shrink(Self, Double) -> Unit
 pub fn Style::flex_wrap(Self) -> Unit
 pub fn Style::focus_ring(Self, String, Int32) -> Unit
+pub fn Style::focus_style(Self, String, @json.Json) -> Unit
 pub fn Style::focusable(Self, Bool) -> Unit
 pub fn Style::font_family(Self, String) -> Unit
 pub fn Style::font_size(Self, Int32) -> Unit
 pub fn Style::font_weight(Self, Int32) -> Unit
 pub fn Style::gap(Self, Int32) -> Unit
 pub fn Style::grid(Self, Int32) -> Unit
+pub fn Style::grid_rows(Self, Int32) -> Unit
 pub fn Style::height(Self, Int32) -> Unit
 pub fn Style::height_full(Self) -> Unit
 pub fn Style::height_percent(Self, Double) -> Unit
 pub fn Style::hover_bg(Self, String) -> Unit
 pub fn Style::hover_color(Self, String) -> Unit
+pub fn Style::hover_style(Self, String, @json.Json) -> Unit
 pub fn Style::italic(Self) -> Unit
 pub fn Style::items_center(Self) -> Unit
 pub fn Style::items_end(Self) -> Unit
@@ -382,27 +551,59 @@ pub fn Style::padding_right(Self, Int32) -> Unit
 pub fn Style::padding_top(Self, Int32) -> Unit
 pub fn Style::padding_x(Self, Int32) -> Unit
 pub fn Style::padding_y(Self, Int32) -> Unit
+pub fn Style::pattern_slash(Self, String, width? : Double, interval? : Double) -> Unit
 pub fn Style::percent(Self, String, Double) -> Unit
 pub fn Style::pulse_opacity(Self, Double, Double, Int32, String) -> Unit
 pub fn Style::px(Self, String, Int32) -> Unit
 pub fn Style::relative(Self) -> Unit
 pub fn Style::right(Self, Int32) -> Unit
 pub fn Style::rounded(Self, Int32) -> Unit
+pub fn Style::rounded_corners(Self, Int32, Int32, Int32, Int32) -> Unit
 pub fn Style::row_gap(Self, Int32) -> Unit
+pub fn Style::row_span(Self, Int32) -> Unit
 pub fn Style::set(Self, String, @json.Json) -> Unit
 pub fn Style::shadow(Self, String) -> Unit
 pub fn Style::strikethrough(Self) -> Unit
+pub fn Style::strikethrough_style(Self, color? : String, thickness? : Double) -> Unit
 pub fn Style::tab_index(Self, Int32) -> Unit
 pub fn Style::tab_stop(Self, Bool) -> Unit
 pub fn Style::text(Self, String, String) -> Unit
 pub fn Style::text_center(Self) -> Unit
+pub fn Style::text_overflow_truncate(Self) -> Unit
 pub fn Style::text_right(Self) -> Unit
 pub fn Style::to_json(Self) -> @json.Json
 pub fn Style::top(Self, Int32) -> Unit
 pub fn Style::underline(Self) -> Unit
+pub fn Style::underline_style(Self, color? : String, thickness? : Double, wavy? : Bool) -> Unit
+pub fn Style::white_space(Self, String) -> Unit
 pub fn Style::width(Self, Int32) -> Unit
 pub fn Style::width_full(Self) -> Unit
 pub fn Style::width_percent(Self, Double) -> Unit
+
+pub struct TextSpan {
+  text : String
+  color : String
+  bold : Bool
+  italic : Bool
+  underline : Bool
+  strikethrough : Bool
+  background : String
+}
+
+pub struct WindowInfo {
+  id : Int64
+  tag : String
+  x : Double
+  y : Double
+  width : Double
+  height : Double
+  scale : Double
+  active : Bool
+  fullscreen : Bool
+  minimized : Bool
+  maximized : Bool
+  title : String
+}
 
 // Type aliases
 

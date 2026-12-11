@@ -1,11 +1,12 @@
 // Native GPUI application API.
 
 ///|
-/// Every event handler registered by the element tree for the current frame.
-let handlers : Map[String, (Event) -> Unit] = Map([])
+/// Every event handler registered by the element trees, keyed by window id.
+/// The view callback replaces only the current window's inner map each frame.
+let handlers : Map[Int64, Map[String, (Event) -> Unit]] = Map([])
 
 ///|
-/// Row builders registered by `list`, keyed by the list's stable key.
+/// Row builders registered by `list`, keyed by `<window id>|<list key>`.
 let list_builders : Map[String, (Int32) -> Node] = Map([])
 
 ///|
@@ -28,6 +29,8 @@ pub struct RunOptions {
   mut background : String
   mut app_id : String
   mut decorations : String
+  mut kind : String
+  mut tag : String
 }
 
 ///|
@@ -51,6 +54,8 @@ pub fn RunOptions::new() -> RunOptions {
     background: "opaque",
     app_id: "",
     decorations: "server",
+    kind: "normal",
+    tag: "",
   }
 }
 
@@ -153,7 +158,22 @@ pub fn RunOptions::decorations(self : RunOptions, style : String) -> RunOptions 
 }
 
 ///|
-fn RunOptions::to_json(self : RunOptions) -> @json.Json {
+/// `normal`, `popup`, or `floating`.
+pub fn RunOptions::kind(self : RunOptions, value : String) -> RunOptions {
+  self.kind = value
+  self
+}
+
+///|
+/// A stable app-level name for this window. `window_tag()` returns it, so a
+/// shared view can branch without racing the id `open_window` assigns.
+pub fn RunOptions::tag(self : RunOptions, value : String) -> RunOptions {
+  self.tag = value
+  self
+}
+
+///|
+pub fn RunOptions::to_json(self : RunOptions) -> @json.Json {
   let fields = [
     ("title", @json.Json::string(self.title)),
     ("width", @json.Json::number(self.width.to_double())),
@@ -169,6 +189,8 @@ fn RunOptions::to_json(self : RunOptions) -> @json.Json {
     ("background", @json.Json::string(self.background)),
     ("appId", @json.Json::string(self.app_id)),
     ("decorations", @json.Json::string(self.decorations)),
+    ("kind", @json.Json::string(self.kind)),
+    ("tag", @json.Json::string(self.tag)),
   ]
   if self.has_position {
     fields.push(("x", @json.Json::number(self.x.to_double())))
@@ -202,19 +224,27 @@ pub fn run_with_options(
   options : RunOptions,
 ) -> Unit {
   let view_bytes = fn() {
-    handlers.clear()
-    @utf8.encode(view().to_json(handlers, "0").stringify())
+    let window_id = gpui_window_id_ffi()
+    let map : Map[String, (Event) -> Unit] = Map([])
+    handlers.set(window_id, map)
+    @utf8.encode(view().to_json(map, "0").stringify())
   }
   let event_bytes = fn(bytes : Bytes) {
     let event = Event::from_json(@utf8.decode_lossy(bytes))
-    match handlers.get(event.id + "|" + event.type_) {
-      Some(handler) => handler(event)
+    match handlers.get(event.window_id) {
+      Some(map) =>
+        match map.get(event.id + "|" + event.type_) {
+          Some(handler) => handler(event)
+          None => ()
+        }
       None => ()
     }
     on_event(event)
   }
   gpui_register_rows_ffi(
-    fn(trampoline, id, start, end) { trampoline(id, start, end) },
+    fn(trampoline, window_id, id, start, end) {
+      trampoline(window_id, id, start, end)
+    },
     rows_callback,
   )
   let _ = gpui_run_with_options_ffi(
@@ -227,20 +257,29 @@ pub fn run_with_options(
 }
 
 ///|
-/// Serves a uniform list's rows to the shim.
-fn rows_callback(id : Bytes, start : Int32, end : Int32) -> Bytes {
+/// Serves a uniform list's rows to the shim for one window.
+fn rows_callback(
+  window_id : Int64,
+  id : Bytes,
+  start : Int32,
+  end : Int32,
+) -> Bytes {
   let key = @utf8.decode_lossy(id)
   let items = []
-  match list_builders.get(key) {
-    Some(builder) => {
-      let mut index = start
-      while index < end {
-        items.push(
-          builder(index).to_json(handlers, key + "@" + index.to_string()),
-        )
-        index = index + 1
+  match handlers.get(window_id) {
+    Some(map) =>
+      match list_builders.get(window_id.to_string() + "|" + key) {
+        Some(builder) => {
+          let mut index = start
+          while index < end {
+            items.push(
+              builder(index).to_json(map, key + "@" + index.to_string()),
+            )
+            index = index + 1
+          }
+        }
+        None => ()
       }
-    }
     None => ()
   }
   @utf8.encode(@json.Json::array(items).stringify())
@@ -271,6 +310,167 @@ pub fn close_window() -> Unit {
 }
 
 ///|
+/// Closes a specific window by id.
+pub fn close_window_id(id : Int64) -> Unit {
+  gpui_close_window_id_ffi(id)
+}
+
+///|
+/// Opens another window from the same app. The shared `view` callback runs for
+/// it too; branch on `window_id()` or `window_tag()`. Safe to call from a view
+/// callback: the request is queued and applied after the frame.
+pub fn open_window(options : RunOptions) -> Unit {
+  gpui_open_window_ffi(@utf8.encode(options.to_json().stringify()))
+}
+
+///|
+/// The current window's id (0 outside a window callback).
+pub fn window_id() -> Int64 {
+  gpui_window_id_ffi()
+}
+
+///|
+/// The current window's app-level tag, or `""`.
+pub fn window_tag() -> String {
+  @utf8.decode_lossy(gpui_window_tag_ffi())
+}
+
+///|
+/// Everything the platform reports about the current window.
+pub struct WindowInfo {
+  id : Int64
+  tag : String
+  x : Double
+  y : Double
+  width : Double
+  height : Double
+  scale : Double
+  active : Bool
+  fullscreen : Bool
+  minimized : Bool
+  maximized : Bool
+  title : String
+}
+
+///|
+/// Reads the current window's live state. Values are refreshed every frame.
+pub fn window_info() -> WindowInfo {
+  let empty = {
+    id: 0L,
+    tag: "",
+    x: 0.0,
+    y: 0.0,
+    width: 0.0,
+    height: 0.0,
+    scale: 1.0,
+    active: false,
+    fullscreen: false,
+    minimized: false,
+    maximized: false,
+    title: "",
+  }
+  let text = @utf8.decode_lossy(gpui_window_state_ffi())
+  let json = @json.parse(text) catch { _ => return empty }
+  match json {
+    @json.Json::Object(fields) =>
+      {
+        id: int64_field(fields, "id"),
+        tag: string_field(fields, "tag"),
+        x: double_field(fields, "x"),
+        y: double_field(fields, "y"),
+        width: double_field(fields, "width"),
+        height: double_field(fields, "height"),
+        scale: double_field(fields, "scale"),
+        active: bool_field(fields, "active"),
+        fullscreen: bool_field(fields, "fullscreen"),
+        minimized: bool_field(fields, "minimized"),
+        maximized: bool_field(fields, "maximized"),
+        title: string_field(fields, "title"),
+      }
+    _ => empty
+  }
+}
+
+///|
+/// The current window's bounds as `(x, y, width, height)`.
+pub fn window_bounds() -> (Double, Double, Double, Double) {
+  let info = window_info()
+  (info.x, info.y, info.width, info.height)
+}
+
+///|
+/// The current window's backing scale factor.
+pub fn scale_factor() -> Double {
+  window_info().scale
+}
+
+///|
+/// True while the current window is the active one.
+pub fn is_active() -> Bool {
+  window_info().active
+}
+
+///|
+/// True while the current window is fullscreen.
+pub fn is_fullscreen() -> Bool {
+  window_info().fullscreen
+}
+
+///|
+/// True while the current window is minimized.
+pub fn is_minimized() -> Bool {
+  window_info().minimized
+}
+
+///|
+/// True while the current window is maximized.
+pub fn is_maximized() -> Bool {
+  window_info().maximized
+}
+
+///|
+/// The current window's title as the shim tracks it.
+pub fn window_title() -> String {
+  window_info().title
+}
+
+///|
+/// Resizes the current window.
+pub fn resize_window(width : Int32, height : Int32) -> Unit {
+  gpui_resize_ffi(width.to_double(), height.to_double())
+}
+
+///|
+/// Sets the current window's size. gpui 0.2.2 has no public position setter
+/// after a window exists, so `x` and `y` are accepted but not applied.
+pub fn set_bounds(
+  x : Double,
+  y : Double,
+  width : Double,
+  height : Double,
+) -> Unit {
+  gpui_set_bounds_ffi(x, y, width, height)
+}
+
+///|
+/// Enters or leaves fullscreen.
+pub fn set_fullscreen(value : Bool) -> Unit {
+  gpui_set_fullscreen_ffi(if value { 1 } else { 0 })
+}
+
+///|
+/// Minimizes (`true`) or reactivates (`false`) the current window.
+pub fn set_minimized(value : Bool) -> Unit {
+  gpui_set_minimized_ffi(if value { 1 } else { 0 })
+}
+
+///|
+/// Maximizes (`true`) or restores (`false`) the current window.
+pub fn set_maximized(value : Bool) -> Unit {
+  gpui_set_maximized_ffi(if value { 1 } else { 0 })
+}
+
+///|
 /// Quits the application.
 pub fn quit() -> Unit {
   gpui_quit_ffi()
@@ -282,6 +482,152 @@ pub fn after(ms : UInt64, timer_id : Int64) -> Unit {
   gpui_after_ffi(ms, timer_id)
 }
 
+///|
+/// Starts a repeating timer. Every `ms` milliseconds a `timer` event arrives
+/// with `timerId` and `timerKind` `"tick"`. Stop it with `tick_stop`.
+pub fn tick(id : Int64, ms : Int32) -> Unit {
+  gpui_tick_ffi(id, ms.to_double())
+}
+
+///|
+/// Stops a repeating timer.
+pub fn tick_stop(id : Int64) -> Unit {
+  gpui_tick_stop_ffi(id)
+}
+
+///|
+/// Runs a one-shot delay. The event has `timerId` and `timerKind` `"delay"`.
+pub fn delay(id : Int64, ms : Int32) -> Unit {
+  gpui_delay_ffi(id, ms.to_double())
+}
+
+///|
+/// Cancels a pending delay.
+pub fn delay_cancel(id : Int64) -> Unit {
+  gpui_delay_cancel_ffi(id)
+}
+
+///|
+/// Starts a named animation clock over `ms` milliseconds. The shim repaints
+/// while it runs; read the eased phase with `animation_phase`.
+pub fn animation(id : Int64, ms : Int32, easing : String) -> Unit {
+  gpui_animation_ffi(id, ms.to_double(), @utf8.encode(easing))
+}
+
+///|
+/// Pauses an animation clock.
+pub fn animation_pause(id : Int64) -> Unit {
+  gpui_animation_pause_ffi(id)
+}
+
+///|
+/// Resumes a paused animation clock.
+pub fn animation_resume(id : Int64) -> Unit {
+  gpui_animation_resume_ffi(id)
+}
+
+///|
+/// Stops an animation clock.
+pub fn animation_stop(id : Int64) -> Unit {
+  gpui_animation_stop_ffi(id)
+}
+
+///|
+/// The eased phase (0..1) of an animation clock.
+pub fn animation_phase(id : Int64) -> Double {
+  gpui_animation_phase_ffi(id)
+}
+
+///|
+/// The state of an animation clock: `phase`, `raw`, `state`, `running`.
+pub fn animation_state(id : Int64) -> @json.Json {
+  let text = @utf8.decode_lossy(gpui_animation_state_ffi(id))
+  @json.parse(text) catch {
+    _ => @json.Json::null()
+  }
+}
+
+///|
+/// Evaluates a named easing at `t` without a clock.
+pub fn easing_at(easing : String, t : Double) -> Double {
+  gpui_easing_at_ffi(@utf8.encode(easing), t)
+}
+
+// ---------------------------------------------------------------------------
+// Clipboard and displays
+// ---------------------------------------------------------------------------
+
+///|
+/// The last clipboard text the shim read. Call `request_clipboard` to refresh
+/// it; the answer also arrives in a `clipboard` event.
+pub fn read_clipboard() -> String {
+  @utf8.decode_lossy(gpui_read_clipboard_ffi())
+}
+
+///|
+/// Reads the system clipboard in the background and dispatches a `clipboard`
+/// event with `text`.
+pub fn request_clipboard() -> Unit {
+  gpui_request_clipboard_ffi()
+}
+
+///|
+/// Writes text to the system clipboard.
+pub fn write_clipboard(text : String) -> Unit {
+  gpui_write_clipboard_ffi(@utf8.encode(text))
+}
+
+///|
+/// One display reported by the platform.
+pub struct Display {
+  id : Int32
+  x : Double
+  y : Double
+  width : Double
+  height : Double
+}
+
+///|
+fn parse_display(fields : Map[String, @json.Json]) -> Display {
+  {
+    id: int_field(fields, "id"),
+    x: double_field(fields, "x"),
+    y: double_field(fields, "y"),
+    width: double_field(fields, "w"),
+    height: double_field(fields, "h"),
+  }
+}
+
+///|
+/// Every display the platform reports.
+pub fn displays() -> Array[Display] {
+  let result = []
+  let text = @utf8.decode_lossy(gpui_displays_ffi())
+  let json = @json.parse(text) catch { _ => return result }
+  match json {
+    @json.Json::Array(items) =>
+      for item in items {
+        match item {
+          @json.Json::Object(fields) => result.push(parse_display(fields))
+          _ => ()
+        }
+      }
+    _ => ()
+  }
+  result
+}
+
+///|
+/// The primary display, if the platform reports one.
+pub fn primary_display() -> Display? {
+  let text = @utf8.decode_lossy(gpui_primary_display_ffi())
+  let json = @json.parse(text) catch { _ => return None }
+  match json {
+    @json.Json::Object(fields) => Some(parse_display(fields))
+    _ => None
+  }
+}
+
 // ---------------------------------------------------------------------------
 // Menus
 // ---------------------------------------------------------------------------
@@ -290,6 +636,7 @@ pub fn after(ms : UInt64, timer_id : Int64) -> Unit {
 /// One item in a menu bar menu.
 pub enum MenuEntry {
   MenuAction(String, Int32)
+  MenuActionWithKey(String, Int32, String)
   MenuSeparator
   MenuSubmenu(Menu)
 }
@@ -313,6 +660,17 @@ pub fn menu_action(label : String, id : Int32) -> MenuEntry {
 }
 
 ///|
+/// An action item with a menu accelerator such as `"cmd-s"`. macOS displays
+/// the shortcut, and pressing it fires the same `menu` event as clicking.
+pub fn menu_action_with_key(
+  label : String,
+  id : Int32,
+  keys : String,
+) -> MenuEntry {
+  MenuActionWithKey(label, id, keys)
+}
+
+///|
 pub fn menu_separator() -> MenuEntry {
   MenuSeparator
 }
@@ -323,7 +681,7 @@ pub fn menu_submenu(menu : Menu) -> MenuEntry {
 }
 
 ///|
-fn Menu::to_json(self : Menu) -> @json.Json {
+pub fn Menu::to_json(self : Menu) -> @json.Json {
   let items = []
   for entry in self.entries {
     match entry {
@@ -334,6 +692,18 @@ fn Menu::to_json(self : Menu) -> @json.Json {
               ("type", @json.Json::string("action")),
               ("label", @json.Json::string(label)),
               ("id", @json.Json::number(id.to_double())),
+            ]
+            |> Map::from_array,
+          ),
+        )
+      MenuActionWithKey(label, id, keys) =>
+        items.push(
+          @json.Json::object(
+            [
+              ("type", @json.Json::string("action")),
+              ("label", @json.Json::string(label)),
+              ("id", @json.Json::number(id.to_double())),
+              ("keys", @json.Json::string(keys)),
             ]
             |> Map::from_array,
           ),
@@ -379,6 +749,14 @@ pub fn set_menus(menus : Array[Menu]) -> Unit {
   )
 }
 
+///|
+/// Installs app-wide shortcuts. The spec is `stroke=name` pairs separated by
+/// semicolons, for example `"cmd-s=save; cmd-o=open"`. A matched shortcut
+/// fires a `keyAction` event carrying `name`.
+pub fn bind_keys(spec : String) -> Unit {
+  gpui_bind_keys_ffi(@utf8.encode(spec))
+}
+
 // ---------------------------------------------------------------------------
 // Prompts
 // ---------------------------------------------------------------------------
@@ -411,6 +789,71 @@ pub fn prompt(
       ).stringify(),
     ),
   )
+}
+
+// ---------------------------------------------------------------------------
+// Native path dialogs
+// ---------------------------------------------------------------------------
+
+///|
+/// Shows the native open dialog. The result arrives in a `paths` event with
+/// `requestId`, `paths` and `cancelled`. Set `directories` for a folder picker
+/// and `multiple` for multi-select.
+pub fn open_paths(
+  request_id~ : Int64,
+  files~ : Bool = true,
+  directories~ : Bool = false,
+  multiple~ : Bool = false,
+  prompt~ : String = "",
+) -> Unit {
+  gpui_prompt_for_paths_ffi(
+    @utf8.encode(
+      @json.Json::object(
+        [
+          ("requestId", @json.Json::number(request_id.to_double())),
+          ("files", @json.Json::boolean(files)),
+          ("directories", @json.Json::boolean(directories)),
+          ("multiple", @json.Json::boolean(multiple)),
+          ("prompt", @json.Json::string(prompt)),
+        ]
+        |> Map::from_array,
+      ).stringify(),
+    ),
+  )
+}
+
+///|
+/// Shows the native save dialog. The chosen path arrives in a `newPath` event
+/// with `requestId`, `path` and `cancelled`.
+pub fn new_path(
+  request_id~ : Int64,
+  directory~ : String = "",
+  suggested_name~ : String = "",
+) -> Unit {
+  gpui_prompt_for_new_path_ffi(
+    @utf8.encode(
+      @json.Json::object(
+        [
+          ("requestId", @json.Json::number(request_id.to_double())),
+          ("directory", @json.Json::string(directory)),
+          ("suggestedName", @json.Json::string(suggested_name)),
+        ]
+        |> Map::from_array,
+      ).stringify(),
+    ),
+  )
+}
+
+///|
+/// Undoes the last edit in the `editor` with this id.
+pub fn editor_undo(id : String) -> Unit {
+  gpui_editor_undo_ffi(@utf8.encode(id))
+}
+
+///|
+/// Redoes the last undone edit in the `editor` with this id.
+pub fn editor_redo(id : String) -> Unit {
+  gpui_editor_redo_ffi(@utf8.encode(id))
 }
 
 // ---------------------------------------------------------------------------

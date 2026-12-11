@@ -46,6 +46,26 @@ pub struct App {
   mut prompt_answer : String
   mut menu_note : String
   mut show_activity : Bool
+  mut inspector_note : String
+  mut windows_note : String
+  mut file_note : String
+  mut folder_note : String
+  mut save_note : String
+  mut multi_note : String
+  mut action_note : String
+  mut notes : String
+  mut notes_info : String
+  mut reduce_motion : Bool
+  mut slider_value : Int32
+  mut slider_dragging : Bool
+  mut tip_open : Bool
+  mut popover_open : Bool
+  mut table_sort : Int32
+  mut tree_open : Array[Bool]
+  mut scroll_dragging : Bool
+  mut clock_ticks : Int32
+  mut anim_playing : Bool
+  mut clipboard_note : String
 }
 
 ///|
@@ -78,6 +98,26 @@ pub fn App::new() -> App {
     prompt_answer: "none",
     menu_note: "none",
     show_activity: true,
+    inspector_note: "",
+    windows_note: "none",
+    file_note: "none",
+    folder_note: "none",
+    save_note: "none",
+    multi_note: "none",
+    action_note: "none",
+    notes: "gpui notes\n\nType here. Select with shift-arrows,\ncopy, paste and undo.\n",
+    notes_info: "5 lines",
+    reduce_motion: false,
+    slider_value: 40,
+    slider_dragging: false,
+    tip_open: false,
+    popover_open: false,
+    table_sort: 0,
+    tree_open: [true, false],
+    scroll_dragging: false,
+    clock_ticks: 0,
+    anim_playing: false,
+    clipboard_note: "none",
   }
 }
 
@@ -325,6 +365,13 @@ pub fn App::menus(self : App) -> Array[@gpui.Menu] {
       @gpui.menu_separator(),
       @gpui.menu_action("Quit", 2),
     ]),
+    @gpui.menu("File", [
+      @gpui.menu_action_with_key("Open…", 10, "cmd-o"),
+      @gpui.menu_action_with_key("Save", 11, "cmd-s"),
+      @gpui.menu_action_with_key("Save As…", 12, "shift-cmd-s"),
+      @gpui.menu_separator(),
+      @gpui.menu_action_with_key("Quit", 13, "cmd-q"),
+    ]),
     @gpui.menu("View", [
       @gpui.menu_submenu(
         @gpui.menu("Theme", [
@@ -356,6 +403,184 @@ pub fn App::note_resize(self : App, event : @gpui.Event) -> Unit {
   self.resize_note = event.width.to_int().to_string() +
     " × " +
     event.height.to_int().to_string()
+}
+
+///|
+pub fn App::open_inspector(self : App) -> Unit {
+  @gpui.open_window(
+    @gpui.RunOptions::new()
+    .title("Inspector")
+    .size(380, 660)
+    .min_size(300, 400)
+    .kind("floating")
+    .tag("inspector"),
+  )
+  self.windows_note = "inspector opened"
+  self.log("inspector window opened")
+}
+
+///|
+pub fn App::open_palette(self : App) -> Unit {
+  @gpui.open_window(
+    @gpui.RunOptions::new()
+    .title("Palette")
+    .size(300, 240)
+    .resizable(false)
+    .kind("popup")
+    .tag("palette"),
+  )
+  self.windows_note = "palette opened"
+  self.log("palette popup opened")
+}
+
+///|
+pub fn App::note_paths(self : App, event : @gpui.Event) -> Unit {
+  let result = if event.cancelled() {
+    "cancelled"
+  } else if event.paths().length() == 0 {
+    "nothing chosen"
+  } else {
+    let parts = []
+    for path in event.paths() {
+      parts.push(path)
+    }
+    parts.join(", ")
+  }
+  match event.request_id() {
+    1L => self.file_note = result
+    2L => self.folder_note = result
+    _ => self.multi_note = result
+  }
+  self.log("paths[" + event.request_id().to_string() + "]: " + result)
+}
+
+///|
+pub fn App::note_new_path(self : App, event : @gpui.Event) -> Unit {
+  self.save_note = if event.cancelled() { "cancelled" } else { event.path() }
+  self.log("new path: " + self.save_note)
+}
+
+///|
+pub fn App::note_prompt(self : App, event : @gpui.Event) -> Unit {
+  let answer = event.answer.to_string()
+  self.prompt_answer = "prompt " +
+    event.prompt_id.to_string() +
+    " → " +
+    answer
+  self.log("prompt " + event.prompt_id.to_string() + " answered " + answer)
+}
+
+///|
+pub fn App::note_action(self : App, event : @gpui.Event) -> Unit {
+  let name = event.action_name()
+  self.action_note = name
+  self.log("key action: " + name)
+  match name {
+    "palette" => self.open_palette()
+    "inspector" => self.open_inspector()
+    "save" => {
+      self.toast = "Saved"
+      self.log("saved (⌘S action)")
+    }
+    "open" => @gpui.open_paths(request_id=1L, prompt="Choose a file")
+    _ => ()
+  }
+}
+
+///|
+pub fn App::notes_changed(self : App, event : @gpui.Event) -> Unit {
+  self.notes = event.value
+  let selection = if event.selected == "" {
+    "no selection"
+  } else {
+    event.selected.length().to_string() + " chars selected"
+  }
+  self.notes_info = event.lines.to_string() +
+    " lines · cursor " +
+    event.cursor.to_string() +
+    " · " +
+    selection
+}
+
+///|
+pub fn App::set_slider(self : App, value : Int32) -> Unit {
+  self.slider_value = if value < 0 {
+    0
+  } else if value > 100 {
+    100
+  } else {
+    value
+  }
+}
+
+///|
+pub fn App::toggle_tree(self : App, index : Int32) -> Unit {
+  let updated = []
+  for position in 0..<self.tree_open.length() {
+    updated.push(
+      if position == index {
+        !self.tree_open[position]
+      } else {
+        self.tree_open[position]
+      },
+    )
+  }
+  self.tree_open = updated
+}
+
+///|
+/// Demo table data, ordered by the active column.
+pub fn table_rows(sort : Int32) -> Array[Array[String]] {
+  match sort {
+    1 =>
+      [
+        ["Beta", "1", "waiting"],
+        ["Gamma", "2", "ready"],
+        ["Alpha", "3", "ready"],
+        ["Delta", "5", "done"],
+      ]
+    2 =>
+      [
+        ["Delta", "5", "done"],
+        ["Alpha", "3", "ready"],
+        ["Gamma", "2", "ready"],
+        ["Beta", "1", "waiting"],
+      ]
+    _ =>
+      [
+        ["Alpha", "3", "ready"],
+        ["Beta", "1", "waiting"],
+        ["Delta", "5", "done"],
+        ["Gamma", "2", "ready"],
+      ]
+  }
+}
+
+///|
+pub fn App::note_timer(self : App, event : @gpui.Event) -> Unit {
+  match event.timer_kind {
+    "tick" =>
+      if event.timer_id == 7L {
+        self.clock_ticks = self.clock_ticks + 1
+      }
+    "delay" =>
+      if event.timer_id == 8L {
+        self.toast = "Delayed toast arrived"
+        self.log("delay 8 fired")
+      }
+    "animation" => {
+      self.anim_playing = false
+      self.toast = "Animation finished"
+      self.log("animation clock finished")
+    }
+    _ => self.tick()
+  }
+}
+
+///|
+pub fn App::note_clipboard(self : App, event : @gpui.Event) -> Unit {
+  self.clipboard_note = event.clipboard
+  self.log("clipboard: " + event.clipboard)
 }
 
 ///|

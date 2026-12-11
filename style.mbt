@@ -284,8 +284,64 @@ pub fn Style::border_color(self : Style, color : String) -> Unit {
 }
 
 ///|
+/// Corner radius.
 pub fn Style::rounded(self : Style, radius : Int32) -> Unit {
   self.px("borderRadius", radius)
+}
+
+///|
+/// Individual corner radii, clockwise from the top left.
+pub fn Style::rounded_corners(
+  self : Style,
+  top_left : Int32,
+  top_right : Int32,
+  bottom_right : Int32,
+  bottom_left : Int32,
+) -> Unit {
+  self.px("borderTopLeftRadius", top_left)
+  self.px("borderTopRightRadius", top_right)
+  self.px("borderBottomRightRadius", bottom_right)
+  self.px("borderBottomLeftRadius", bottom_left)
+}
+
+///|
+/// Grid rows.
+pub fn Style::grid_rows(self : Style, rows : Int32) -> Unit {
+  self.text("display", "grid")
+  self.num("gridRows", rows.to_double())
+}
+
+///|
+/// Cells spanned in a grid.
+pub fn Style::col_span(self : Style, span : Int32) -> Unit {
+  self.num("colSpan", span.to_double())
+}
+
+///|
+/// Rows spanned in a grid.
+pub fn Style::row_span(self : Style, span : Int32) -> Unit {
+  self.num("rowSpan", span.to_double())
+}
+
+///|
+/// A diagonal slash pattern background.
+pub fn Style::pattern_slash(
+  self : Style,
+  color : String,
+  width~ : Double = 1.0,
+  interval~ : Double = 6.0,
+) -> Unit {
+  self.set(
+    "patternSlash",
+    @json.Json::object(
+      [
+        ("color", @json.Json::string(color)),
+        ("width", @json.Json::number(width)),
+        ("interval", @json.Json::number(interval)),
+      ]
+      |> Map::from_array,
+    ),
+  )
 }
 
 ///|
@@ -444,8 +500,99 @@ pub fn Style::underline(self : Style) -> Unit {
 }
 
 ///|
+/// Underline color, thickness and style.
+pub fn Style::underline_style(
+  self : Style,
+  color~ : String = "",
+  thickness~ : Double = 0.0,
+  wavy~ : Bool = false,
+) -> Unit {
+  if color != "" {
+    self.text("underlineColor", color)
+  }
+  if thickness > 0.0 {
+    self.num("underlineThickness", thickness)
+  }
+  if wavy {
+    self.bool("underlineWavy", true)
+  }
+}
+
+///|
 pub fn Style::strikethrough(self : Style) -> Unit {
   self.bool("strikethrough", true)
+}
+
+///|
+/// Strikethrough color and thickness.
+pub fn Style::strikethrough_style(
+  self : Style,
+  color~ : String = "",
+  thickness~ : Double = 0.0,
+) -> Unit {
+  if color != "" {
+    self.text("strikethroughColor", color)
+  }
+  if thickness > 0.0 {
+    self.num("strikethroughThickness", thickness)
+  }
+}
+
+///|
+/// `normal` wraps, `nowrap` keeps one line.
+pub fn Style::white_space(self : Style, value : String) -> Unit {
+  self.text("whiteSpace", value)
+}
+
+///|
+/// Truncates overflowing text with an ellipsis.
+pub fn Style::text_overflow_truncate(self : Style) -> Unit {
+  self.text("textOverflow", "truncate")
+}
+
+///|
+/// Adds one property to a nested `hoverStyle` object.
+pub fn Style::hover_style(
+  self : Style,
+  key : String,
+  value : @json.Json,
+) -> Unit {
+  self.refinement("hoverStyle", key, value)
+}
+
+///|
+/// Adds one property to a nested `activeStyle` object.
+pub fn Style::active_style(
+  self : Style,
+  key : String,
+  value : @json.Json,
+) -> Unit {
+  self.refinement("activeStyle", key, value)
+}
+
+///|
+/// Adds one property to a nested `focusStyle` object.
+pub fn Style::focus_style(
+  self : Style,
+  key : String,
+  value : @json.Json,
+) -> Unit {
+  self.refinement("focusStyle", key, value)
+}
+
+///|
+fn Style::refinement(
+  self : Style,
+  name : String,
+  key : String,
+  value : @json.Json,
+) -> Unit {
+  let fields = match self.props.get(name) {
+    Some(@json.Json::Object(fields)) => fields
+    _ => Map([])
+  }
+  fields.set(key, value)
+  self.props.set(name, @json.Json::object(fields))
 }
 
 ///|
@@ -496,6 +643,7 @@ pub fn Style::bg_gradient(
   angle : Double,
   from_color : String,
   to_color : String,
+  color_space~ : String = "srgb",
 ) -> Unit {
   let stops = [
     @json.Json::object(
@@ -518,6 +666,7 @@ pub fn Style::bg_gradient(
     @json.Json::object(
       [
         ("angle", @json.Json::number(angle)),
+        ("colorSpace", @json.Json::string(color_space)),
         ("stops", @json.Json::array(stops)),
       ]
       |> Map::from_array,

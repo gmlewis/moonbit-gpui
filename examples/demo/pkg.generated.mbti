@@ -10,9 +10,29 @@ pub fn accent_hex(String) -> String
 
 pub fn accent_ink(String, String) -> String
 
+pub fn checkbox(Palette, String, Bool, () -> Unit) -> @gpui.Node
+
+pub fn custom_scrollbar(Palette, String, Double, Double, Double, () -> Bool, (Bool) -> Unit) -> @gpui.Node
+
+pub fn data_table(Palette, Array[String], Array[Array[String]], Int32, (Int32) -> Unit) -> @gpui.Node
+
+pub fn divider(Palette) -> @gpui.Node
+
 pub fn format_ms(Int32) -> String
 
+pub fn key_list(Palette, String, Int32, Int32, Int32, (Int32) -> @gpui.Node) -> @gpui.Node
+
+pub fn progress_bar(Palette, Int32) -> @gpui.Node
+
+pub fn slider(Palette, Int32, () -> Bool, (Bool) -> Unit, (Int32) -> Unit) -> @gpui.Node
+
+pub fn table_rows(Int32) -> Array[Array[String]]
+
 pub fn theme_palette(String) -> Palette
+
+pub fn tooltip(Palette, String, String, Bool, (Bool) -> Unit) -> @gpui.Node
+
+pub fn tree_view(Palette, Array[String], Array[String], Array[Bool], (Int32) -> Unit) -> @gpui.Node
 
 // Errors
 
@@ -40,6 +60,26 @@ pub struct App {
   mut prompt_answer : String
   mut menu_note : String
   mut show_activity : Bool
+  mut inspector_note : String
+  mut windows_note : String
+  mut file_note : String
+  mut folder_note : String
+  mut save_note : String
+  mut multi_note : String
+  mut action_note : String
+  mut notes : String
+  mut notes_info : String
+  mut reduce_motion : Bool
+  mut slider_value : Int32
+  mut slider_dragging : Bool
+  mut tip_open : Bool
+  mut popover_open : Bool
+  mut table_sort : Int32
+  mut tree_open : Array[Bool]
+  mut scroll_dragging : Bool
+  mut clock_ticks : Int32
+  mut anim_playing : Bool
+  mut clipboard_note : String
 }
 pub fn App::accent_color(Self) -> String
 pub fn App::add_todo(Self) -> Unit
@@ -52,17 +92,29 @@ pub fn App::lap(Self) -> Unit
 pub fn App::log(Self, String) -> Unit
 pub fn App::menus(Self) -> Array[@gpui.Menu]
 pub fn App::new() -> Self
+pub fn App::note_action(Self, @gpui.Event) -> Unit
+pub fn App::note_clipboard(Self, @gpui.Event) -> Unit
+pub fn App::note_new_path(Self, @gpui.Event) -> Unit
+pub fn App::note_paths(Self, @gpui.Event) -> Unit
+pub fn App::note_prompt(Self, @gpui.Event) -> Unit
 pub fn App::note_resize(Self, @gpui.Event) -> Unit
+pub fn App::note_timer(Self, @gpui.Event) -> Unit
+pub fn App::notes_changed(Self, @gpui.Event) -> Unit
 pub fn App::nudge_progress(Self, Int32) -> Unit
+pub fn App::open_inspector(Self) -> Unit
+pub fn App::open_palette(Self) -> Unit
 pub fn App::open_todos(Self) -> Int32
 pub fn App::palette(Self) -> Palette
 pub fn App::reset_timer(Self) -> Unit
 pub fn App::set_accent(Self, String) -> Unit
+pub fn App::set_slider(Self, Int32) -> Unit
 pub fn App::set_theme(Self, String) -> Unit
 pub fn App::tick(Self) -> Unit
 pub fn App::toggle_timer(Self) -> Unit
 pub fn App::toggle_todo(Self, Int32) -> Unit
+pub fn App::toggle_tree(Self, Int32) -> Unit
 pub fn App::view(Self) -> @gpui.Node
+pub fn App::window_view(Self) -> @gpui.Node
 
 pub struct Palette {
   surface : String

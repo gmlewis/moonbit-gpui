@@ -1,5 +1,6 @@
 import {
   "gmlewis/gpui",
+  "moonbitlang/core/json",
 }
 
 options(

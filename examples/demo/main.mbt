@@ -4,8 +4,9 @@
 fn main {
   let app = App::new()
   app.install_menus()
+  @gpui.bind_keys("cmd-k=palette; cmd-shift-i=inspector")
   @gpui.run_with_options(
-    fn() { app.view() },
+    fn() { app.window_view() },
     fn(event) { handle(app, event) },
     @gpui.RunOptions::new()
     .title("MoonBit × gpui")
@@ -18,11 +19,15 @@ fn main {
 ///|
 fn handle(app : App, event : @gpui.Event) -> Unit {
   match event.kind() {
-    "timer" => app.tick()
+    "timer" => app.note_timer(event)
     "keyDown" => key_down(app, event)
     "resize" => app.note_resize(event)
     "menu" => menu_choice(app, event)
+    "keyAction" => app.note_action(event)
     "prompt" => prompt_answer(app, event)
+    "paths" => app.note_paths(event)
+    "newPath" => app.note_new_path(event)
+    "clipboard" => app.note_clipboard(event)
     "drop" => app.dropped_payload(event)
     "focus" =>
       if event.target() != "" {
@@ -59,6 +64,13 @@ fn menu_choice(app : App, event : @gpui.Event) -> Unit {
     3 => app.set_theme("dark")
     4 => app.set_theme("light")
     5 => app.set_theme("nord")
+    10 => @gpui.open_paths(request_id=1L, prompt="Choose a file")
+    11 => {
+      app.toast = "Saved"
+      app.log("menu → Save")
+    }
+    12 => @gpui.new_path(request_id=10L, suggested_name="notes.txt")
+    13 => @gpui.quit()
     _ => ()
   }
 }
@@ -82,6 +94,7 @@ fn prompt_answer(app : App, event : @gpui.Event) -> Unit {
     }
   }
   app.toast = "Prompt " + answer
+  app.note_prompt(event)
 }
 
 ///|

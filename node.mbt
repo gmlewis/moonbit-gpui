@@ -6,6 +6,7 @@ pub enum NodeKind {
   Element
   Text
   Input
+  Editor
 }
 
 ///|
@@ -109,6 +110,39 @@ pub fn input(
 }
 
 ///|
+/// A multi-line text editor: selection, clipboard, undo/redo, line-oriented
+/// caret movement. Every edit emits `change` with the full value; ⌘Enter emits
+/// `submit`.
+pub fn editor(
+  value : String,
+  placeholder : String,
+  on_change~ : ((Event) -> Unit)? = None,
+  on_submit~ : ((Event) -> Unit)? = None,
+) -> Node {
+  let node = {
+    kind: Editor,
+    tag: "",
+    value,
+    placeholder,
+    named: "",
+    data: @json.Json::null(),
+    style: Style::new(),
+    drag: @json.Json::null(),
+    events: [],
+    children: [],
+  }
+  match on_change {
+    Some(handler) => node.on("change", handler) |> ignore
+    None => ()
+  }
+  match on_submit {
+    Some(handler) => node.on("submit", handler) |> ignore
+    None => ()
+  }
+  node
+}
+
+///|
 /// An image from a local path.
 pub fn image(src : String, width~ : Int32 = 0, height~ : Int32 = 0) -> Node {
   let node = el("img")
@@ -119,6 +153,18 @@ pub fn image(src : String, width~ : Int32 = 0, height~ : Int32 = 0) -> Node {
   if height > 0 {
     node.h(height) |> ignore
   }
+  node
+}
+
+///|
+/// An image that shows `loading` while the asset resolves and `fallback` when
+/// it cannot be found. The loading subtree appears after a short delay so a
+/// fast local load does not flash it.
+pub fn image_with(src : String, loading : Node, fallback : Node) -> Node {
+  let node = el("img_request")
+  node.data = @json.Json::string(src)
+  node.child(loading) |> ignore
+  node.child(fallback) |> ignore
   node
 }
 
@@ -147,7 +193,7 @@ pub fn svg(
 /// `rows(index)` for each visible index. The key must stay stable across
 /// frames; `scroll_to_index` and `list_offset` use it.
 pub fn list(key : String, count : Int32, rows : (Int32) -> Node) -> Node {
-  list_builders.set(key, rows)
+  list_builders.set(window_id().to_string() + "|" + key, rows)
   let node = el("list")
   node.data = @json.Json::object(
     [
@@ -160,7 +206,254 @@ pub fn list(key : String, count : Int32, rows : (Int32) -> Node) -> Node {
 }
 
 ///|
-/// One custom-paint instruction. Coordinates are fractions of the canvas.
+/// One styled run inside `text_runs`.
+pub struct TextSpan {
+  text : String
+  color : String
+  bold : Bool
+  italic : Bool
+  underline : Bool
+  strikethrough : Bool
+  background : String
+}
+
+///|
+pub fn span(
+  text : String,
+  color~ : String = "",
+  bold~ : Bool = false,
+  italic~ : Bool = false,
+  underline~ : Bool = false,
+  strikethrough~ : Bool = false,
+  background~ : String = "",
+) -> TextSpan {
+  { text, color, bold, italic, underline, strikethrough, background, }
+}
+
+///|
+/// A line of text made of differently styled runs. Use the node's style
+/// methods for the base size, family and color.
+pub fn text_runs(runs : Array[TextSpan]) -> Node {
+  let items = []
+  for run in runs {
+    items.push(
+      @json.Json::object(
+        [
+          ("text", @json.Json::string(run.text)),
+          ("color", @json.Json::string(run.color)),
+          ("backgroundColor", @json.Json::string(run.background)),
+          ("bold", @json.Json::boolean(run.bold)),
+          ("italic", @json.Json::boolean(run.italic)),
+          ("underline", @json.Json::boolean(run.underline)),
+          ("strikethrough", @json.Json::boolean(run.strikethrough)),
+        ]
+        |> Map::from_array,
+      ),
+    )
+  }
+  let node = el("runs")
+  node.data = @json.Json::array(items)
+  node
+}
+
+///|
+/// Tracks the mouse on the whole window while the pointer is over this node.
+/// `kinds` is a comma-separated subset of `mouseDown,mouseMove,mouseUp`.
+/// Each event is a `mouseWindow` event whose `x`/`y` are relative to the node
+/// and whose `w`/`h` are its measured size, so drags keep working when the
+/// pointer leaves the node.
+pub fn Node::on_mouse_window(self : Node, kinds : String) -> Node {
+  let items = []
+  for kind in kinds.split(",") {
+    items.push(@json.Json::string(kind.trim().to_owned()))
+  }
+  let fields = match self.data {
+    @json.Json::Object(fields) => fields
+    _ => Map([])
+  }
+  fields.set("mouseWindow", @json.Json::array(items))
+  self.data = @json.Json::object(fields)
+  self
+}
+
+///|
+/// Places a child next to `(x, y)` in window coordinates, avoiding the window
+/// edges. Use it for popovers, dropdowns and tooltips. `priority` above zero
+/// also defers painting above later siblings.
+pub fn anchored(
+  child : Node,
+  x : Double,
+  y : Double,
+  corner~ : String = "topLeft",
+  offset_x~ : Double = 0.0,
+  offset_y~ : Double = 0.0,
+  snap~ : Bool = true,
+  priority~ : Int32 = 0,
+) -> Node {
+  let node = el("anchored").child(child)
+  node.data = @json.Json::object(
+    [
+      ("x", @json.Json::number(x)),
+      ("y", @json.Json::number(y)),
+      ("corner", @json.Json::string(corner)),
+      ("offsetX", @json.Json::number(offset_x)),
+      ("offsetY", @json.Json::number(offset_y)),
+      ("snap", @json.Json::boolean(snap)),
+      ("priority", @json.Json::number(priority.to_double())),
+    ]
+    |> Map::from_array,
+  )
+  node
+}
+
+///|
+/// Paints the child after its ancestors and later siblings, at the given
+/// priority. Layout still happens in place.
+pub fn deferred(child : Node, priority~ : Int32 = 1) -> Node {
+  let node = el("deferred").child(child)
+  node.data = @json.Json::object(
+    [("priority", @json.Json::number(priority.to_double()))] |> Map::from_array,
+  )
+  node
+}
+
+///|
+/// One vector path for `canvas_paths`. Coordinates are canvas fractions.
+pub struct CanvasPath {
+  commands : Array[@json.Json]
+  fill : String
+  stroke : String
+  width : Double
+  dash : Array[Double]
+}
+
+///|
+pub fn path_move(x : Double, y : Double) -> @json.Json {
+  @json.Json::array([
+    @json.Json::string("move"),
+    @json.Json::number(x),
+    @json.Json::number(y),
+  ])
+}
+
+///|
+pub fn path_line(x : Double, y : Double) -> @json.Json {
+  @json.Json::array([
+    @json.Json::string("line"),
+    @json.Json::number(x),
+    @json.Json::number(y),
+  ])
+}
+
+///|
+pub fn path_quad(
+  cx : Double,
+  cy : Double,
+  x : Double,
+  y : Double,
+) -> @json.Json {
+  @json.Json::array([
+    @json.Json::string("quad"),
+    @json.Json::number(cx),
+    @json.Json::number(cy),
+    @json.Json::number(x),
+    @json.Json::number(y),
+  ])
+}
+
+///|
+pub fn path_cubic(
+  c1x : Double,
+  c1y : Double,
+  c2x : Double,
+  c2y : Double,
+  x : Double,
+  y : Double,
+) -> @json.Json {
+  @json.Json::array([
+    @json.Json::string("cubic"),
+    @json.Json::number(c1x),
+    @json.Json::number(c1y),
+    @json.Json::number(c2x),
+    @json.Json::number(c2y),
+    @json.Json::number(x),
+    @json.Json::number(y),
+  ])
+}
+
+///|
+pub fn path_arc(
+  rx : Double,
+  ry : Double,
+  rotation : Double,
+  large_arc : Bool,
+  sweep : Bool,
+  x : Double,
+  y : Double,
+) -> @json.Json {
+  @json.Json::array([
+    @json.Json::string("arc"),
+    @json.Json::number(rx),
+    @json.Json::number(ry),
+    @json.Json::number(rotation),
+    @json.Json::boolean(large_arc),
+    @json.Json::boolean(sweep),
+    @json.Json::number(x),
+    @json.Json::number(y),
+  ])
+}
+
+///|
+pub fn path_close() -> @json.Json {
+  @json.Json::array([@json.Json::string("close")])
+}
+
+///|
+/// A path painted with a fill, a stroke, or both. `width` is in pixels.
+pub fn canvas_path(
+  commands : Array[@json.Json],
+  fill~ : String = "",
+  stroke~ : String = "",
+  width~ : Double = 2.0,
+  dash~ : Array[Double] = [],
+) -> CanvasPath {
+  { commands, fill, stroke, width, dash, }
+}
+
+///|
+/// A canvas made only of vector paths.
+pub fn canvas_paths(
+  paths : Array[CanvasPath],
+  width : Int32,
+  height : Int32,
+) -> Node {
+  let items = []
+  for path in paths {
+    let dashes = []
+    for dash in path.dash {
+      dashes.push(@json.Json::number(dash))
+    }
+    items.push(
+      @json.Json::object(
+        [
+          ("type", @json.Json::string("path")),
+          ("commands", @json.Json::array(path.commands)),
+          ("fill", @json.Json::string(path.fill)),
+          ("stroke", @json.Json::string(path.stroke)),
+          ("width", @json.Json::number(path.width)),
+          ("dash", @json.Json::array(dashes)),
+        ]
+        |> Map::from_array,
+      ),
+    )
+  }
+  let node = el("canvas").w(width).h(height)
+  node.data = @json.Json::array(items)
+  node
+}
+
+///|
+/// A single custom-paint instruction. Coordinates are fractions of the canvas.
 pub struct CanvasOp {
   kind : String
   x : Double
@@ -1018,8 +1311,9 @@ pub fn Node::bg_gradient(
   angle : Double,
   from_color : String,
   to_color : String,
+  color_space~ : String = "srgb",
 ) -> Node {
-  self.style.bg_gradient(angle, from_color, to_color)
+  self.style.bg_gradient(angle, from_color, to_color, color_space~)
   self
 }
 
@@ -1050,6 +1344,118 @@ pub fn Node::pulse_opacity(
 }
 
 // ---------------------------------------------------------------------------
+// Style depth
+// ---------------------------------------------------------------------------
+
+///|
+/// Individual corner radii, clockwise from the top left.
+pub fn Node::rounded_corners(
+  self : Node,
+  top_left : Int32,
+  top_right : Int32,
+  bottom_right : Int32,
+  bottom_left : Int32,
+) -> Node {
+  self.style.rounded_corners(top_left, top_right, bottom_right, bottom_left)
+  self
+}
+
+///|
+/// Grid rows.
+pub fn Node::grid_rows(self : Node, rows : Int32) -> Node {
+  self.style.grid_rows(rows)
+  self
+}
+
+///|
+/// Cells spanned in a grid.
+pub fn Node::col_span(self : Node, span : Int32) -> Node {
+  self.style.col_span(span)
+  self
+}
+
+///|
+/// Rows spanned in a grid.
+pub fn Node::row_span(self : Node, span : Int32) -> Node {
+  self.style.row_span(span)
+  self
+}
+
+///|
+/// A diagonal slash pattern background.
+pub fn Node::pattern_slash(
+  self : Node,
+  color : String,
+  width~ : Double = 1.0,
+  interval~ : Double = 6.0,
+) -> Node {
+  self.style.pattern_slash(color, width~, interval~)
+  self
+}
+
+///|
+/// Underline color, thickness and style.
+pub fn Node::underline_style(
+  self : Node,
+  color~ : String = "",
+  thickness~ : Double = 0.0,
+  wavy~ : Bool = false,
+) -> Node {
+  self.style.underline_style(color~, thickness~, wavy~)
+  self
+}
+
+///|
+/// Strikethrough color and thickness.
+pub fn Node::strikethrough_style(
+  self : Node,
+  color~ : String = "",
+  thickness~ : Double = 0.0,
+) -> Node {
+  self.style.strikethrough_style(color~, thickness~)
+  self
+}
+
+///|
+/// `normal` or `nowrap`.
+pub fn Node::white_space(self : Node, value : String) -> Node {
+  self.style.white_space(value)
+  self
+}
+
+///|
+/// Truncates overflowing text with an ellipsis.
+pub fn Node::text_overflow_truncate(self : Node) -> Node {
+  self.style.text_overflow_truncate()
+  self
+}
+
+///|
+/// Adds one property to the hover refinement.
+pub fn Node::hover_style(self : Node, key : String, value : @json.Json) -> Node {
+  self.style.hover_style(key, value)
+  self
+}
+
+///|
+/// Adds one property to the pressed refinement.
+pub fn Node::active_style(
+  self : Node,
+  key : String,
+  value : @json.Json,
+) -> Node {
+  self.style.active_style(key, value)
+  self
+}
+
+///|
+/// Adds one property to the focus refinement.
+pub fn Node::focus_style(self : Node, key : String, value : @json.Json) -> Node {
+  self.style.focus_style(key, value)
+  self
+}
+
+// ---------------------------------------------------------------------------
 // Serialization
 // ---------------------------------------------------------------------------
 
@@ -1071,7 +1477,11 @@ pub fn Node::to_json(
         ]
         |> Map::from_array,
       )
-    Input => {
+    Input | Editor => {
+      let kind_name = match self.kind {
+        Editor => "editor"
+        _ => "input"
+      }
       let events = []
       for pair in self.events {
         events.push(@json.Json::string(pair.0))
@@ -1079,7 +1489,7 @@ pub fn Node::to_json(
       }
       @json.Json::object(
         [
-          ("kind", @json.Json::string("input")),
+          ("kind", @json.Json::string(kind_name)),
           ("id", @json.Json::string(path)),
           ("value", @json.Json::string(self.value)),
           ("placeholder", @json.Json::string(self.placeholder)),

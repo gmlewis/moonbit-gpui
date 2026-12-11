@@ -37,15 +37,37 @@ The FFI uses MoonBit's native `extern "C"`, `FuncRef` callbacks, and
 
 ```moonbit
 gpui_run_with_options(options : Bytes, view, view_closure, event, event_closure) -> Int32
-gpui_register_rows(cb, closure)          // virtual list row provider
+gpui_register_rows(cb, closure)          // (windowId, key, start, end) row provider
+gpui_window_id() -> Int64
+gpui_window_tag() -> Bytes
+gpui_window_state() -> Bytes             // bounds, scale, active, fullscreen, title
+gpui_open_window(json : Bytes)
 gpui_set_title(title : Bytes)
 gpui_minimize()
 gpui_toggle_fullscreen()
+gpui_set_fullscreen(value : Int32)
+gpui_set_minimized(value : Int32)
+gpui_set_maximized(value : Int32)
+gpui_resize(w : Double, h : Double)
+gpui_set_bounds(x, y, w, h)
 gpui_close_window()
+gpui_close_window_id(id : Int64)
 gpui_quit()
 gpui_after(ms : UInt64, timer_id : Int64)
+gpui_tick(id : Int64, ms : Double)
+gpui_tick_stop(id : Int64)
+gpui_delay(id : Int64, ms : Double)
+gpui_delay_cancel(id : Int64)
+gpui_animation(id : Int64, ms : Double, easing : Bytes)
+gpui_animation_pause/resume/stop(id : Int64)
+gpui_animation_phase(id : Int64) -> Double
+gpui_animation_state(id : Int64) -> Bytes
+gpui_easing_at(easing : Bytes, t : Double) -> Double
 gpui_set_menus(json : Bytes)
+gpui_bind_keys(spec : Bytes)
 gpui_prompt(json : Bytes)
+gpui_prompt_for_paths(json : Bytes)
+gpui_prompt_for_new_path(json : Bytes)
 gpui_focus(id : Bytes)
 gpui_focus_next()
 gpui_focus_previous()
@@ -55,11 +77,20 @@ gpui_scroll_to(id : Bytes, x : Double, y : Double)
 gpui_scroll_index(id : Bytes, index : Int32)
 gpui_scroll_offset(id : Bytes) -> Bytes
 gpui_list_offset(id : Bytes) -> Bytes
+gpui_editor_undo(id : Bytes)
+gpui_editor_redo(id : Bytes)
+gpui_read_clipboard() -> Bytes
+gpui_request_clipboard()
+gpui_write_clipboard(text : Bytes)
+gpui_displays() -> Bytes
+gpui_primary_display() -> Bytes
 ```
 
 Window commands are queued and drained where a real `&mut Window`/`&mut App`
-exists. Timers use `window.spawn`; the `Task` is kept alive so it is not
-cancelled on drop.
+exists. Each action carries its target window id. Menus are app-global; every
+menu callback runs for the active window. Timers use `window.spawn`; the
+`Task` is kept alive so it is not cancelled on drop. Prompts go through a
+per-window FIFO queue because `Window::prompt` may not be re-entered.
 
 ### JSON node protocol
 
@@ -71,25 +102,47 @@ cancelled on drop.
 {"kind":"text","value":"Hello"}
 {"kind":"input","id":"0.1","value":"...","placeholder":"...",
  "style":{...},"events":["change","submit"]}
+{"kind":"editor","id":"notes","value":"multi\nline","placeholder":"...",
+ "style":{...},"events":["change","submit"]}
 {"kind":"element","tag":"img","data":"assets/foo.png", ...}
+{"kind":"element","tag":"img_request","data":"assets/foo.png", ...,
+ "children":[loading, fallback]}
+{"kind":"element","tag":"runs","data":[{"text":"fn ","bold":true,"color":"#..."}, ...], ...}
 {"kind":"element","tag":"svg","data":"assets/logo.svg", ...}
-{"kind":"element","tag":"canvas","data":[{"type":"rect"|"circle"|"line"|"text", ...}], ...}
+{"kind":"element","tag":"canvas","data":[{"type":"rect"|"circle"|"line"|"text"|"path", ...}], ...}
 {"kind":"element","tag":"list","data":{"key":"rows","count":10000}, ...}
+{"kind":"element","tag":"anchored","data":{"x":640,"y":220,"corner":"topLeft","priority":5}, ...}
+{"kind":"element","tag":"deferred","data":{"priority":2}, ...}
 ```
 
-Input nodes are cached as `Entity<TextInput>` in the Rust root. `TextInput`
-dispatches `change` with `{"value": "..."}` and `submit`; it supports
-Left/Right/Home/End, Backspace/Delete, and whole-value copy/paste.
+Input and editor nodes are cached as `Entity<TextInput>` in each Rust root.
+`TextInput` dispatches `change` with `{"value","cursor","anchor","selected",
+"lines"}`. The single-line `input` submits on Enter; the multi-line `editor`
+inserts a newline and submits on ⌘Enter. Both support Shift+arrow selection,
+Home/End (⌘Home/End for the document), Up/Down, PgUp/PgDn, ⌘A, ⌘C/⌘X/⌘V,
+⌘Z/⇧⌘Z and ⌘Y. The editor paints its selection with `StyledText` highlights.
 
 Images use a filesystem `AssetSource` that tries the path as-is, then
-`CARGO_MANIFEST_DIR/../../path`. SVG assets are tinted with the node's text
-color. Canvas ops are fractions of the canvas box; rects use rounded quads,
-circles are painted from `radius`, lines use stroked paths, and text is shaped
-and painted by GPUI's text system.
+`CARGO_MANIFEST_DIR/../../path`. `img_request` shows its first child as a
+loading skeleton for about 150 ms after first sight, then the image; a missing
+file shows the second child as the fallback. SVG assets are tinted with the
+node's text color. Canvas ops are fractions of the canvas box; rects use
+rounded quads, circles are painted from `radius`, lines and paths use stroked
+or filled `PathBuilder` paths, and text is shaped and painted by GPUI's text
+system. Path commands are `move`, `line`, `quad`, `cubic`, `arc` and `close`,
+with optional fill, stroke, width and dash array.
 
-Virtual lists call back into MoonBit for just the visible row range. Rows are
-serialized with ids of the form `key@index`; the row builder lives in a map
-keyed by the list's stable key.
+Virtual lists call back into MoonBit for just the visible row range, with the
+window id. Rows are serialized with ids of the form `key@index`; the row
+builder lives in a map keyed by `<window id>|<list key>`.
+
+`anchored` positions its children in window coordinates and snaps them away
+from the edges; `priority` also defers painting above later siblings.
+`deferred` only changes paint order. A node with
+`data.mouseWindow = ["mouseDown","mouseMove","mouseUp"]` installs
+window-level mouse listeners during paint and dispatches `mouseWindow` events
+with coordinates relative to the node and its measured width/height, so a drag
+keeps working after the pointer leaves the element.
 
 ### Style keys
 
@@ -107,22 +160,36 @@ keyed by the list's stable key.
 `cursor`, `gridCols`,
 `aspectRatio`, `hoverBackground`, `hoverColor`, `activeBackground`,
 `focusable`, `tabIndex`, `tabStop`, `focusRingColor`, `focusRingWidth`,
-`animation` (`durationMs`, `easing`, `pulse`, `fromOpacity`, `toOpacity`).
+`animation` (`durationMs`, `easing`, `pulse`, `fromOpacity`, `toOpacity`),
+`borderTopLeftRadius`/`TopRight`/`BottomRight`/`BottomLeft`, `gridRows`,
+`colSpan`, `rowSpan`, `patternSlash` (`color`, `width`, `interval`),
+`backgroundGradient.colorSpace` (`srgb|oklab`), `underlineColor`,
+`underlineThickness`, `underlineWavy`, `strikethroughColor`,
+`strikethroughThickness`, `whiteSpace` (`normal|nowrap`), `textOverflow`
+(`truncate`), and nested `hoverStyle`/`activeStyle`/`focusStyle` objects that
+can change background, color, border, radius, opacity and text decorations.
+Named CSS colors (`white`, `black`, `red`, `green`, `blue`, `gray`, `yellow`,
+`orange`, `purple`, `pink`, `teal`, `cyan`) and `transparent` are accepted
+alongside hex.
 
 Hover background and color are merged into one `.hover(...)` closure. A font
 size sets a `1.3×` line height only when `lineHeight` is absent.
 
 ### Event payload
 
-`type`, `id`, `key`, `keyChar`, `value`, `button` (0 left, 1 middle, 2 right),
-`x`, `y`, `deltaX`, `deltaY`, `hovered`, `isHeld`, `timerId`, `menuId`,
-`promptId`, `answer`, `width`, `height`, `focusedId`, `payload`, and a
-`modifiers` object with `shift`, `ctrl`, `alt`, `cmd`.
+`type`, `windowId`, `id`, `key`, `keyChar`, `value`, `button` (0 left,
+1 middle, 2 right), `x`, `y`, `deltaX`, `deltaY`, `hovered`, `isHeld`,
+`timerId`, `timerKind` (`tick|delay|animation`), `menuId`, `promptId`,
+`answer`, `width`, `height`, `focusedId`, `payload`, `requestId`, `paths`,
+`path`, `cancelled`, `cursor`, `anchor`, `selected`, `lines`, `event`
+(the `mouseWindow` sub-event), `w`, `h`, `name` (a `keyAction` name), `text`
+(clipboard), and a `modifiers` object with `shift`, `ctrl`, `alt`, `cmd`.
 
-Supported event names: `click`, `mouseDown`, `mouseUp`, `mouseMove`, `hover`,
-`scroll`, `keyDown`, `keyUp`, `drop`, `focus`, `blur`. Window events are
-dispatched with an empty id: `resize`, `moved`, `focus`, `blur`, `close`,
-`timer`, `menu`, `prompt`.
+Supported event names: `click`, `mouseDown`, `mouseUp`, `mouseMove`,
+`mouseWindow`, `hover`, `scroll`, `keyDown`, `keyUp`, `drop`, `focus`,
+`blur`. Window events are dispatched with an empty id: `resize`, `moved`,
+`focus`, `blur`, `close`, `timer`, `menu`, `prompt`, `keyAction`, `paths`,
+`newPath`, `clipboard`. Every one carries the window id.
 
 ## Requirements
 
@@ -158,35 +225,47 @@ Tree constructors:
 ```moonbit
 @gpui.div(), @gpui.row(children), @gpui.column(children), @gpui.text(value),
 @gpui.text_view(value), @gpui.paragraph(value), @gpui.input(value, placeholder),
-@gpui.image(src),
+@gpui.editor(value, placeholder), @gpui.text_runs(spans), @gpui.span(text, ...),
+@gpui.image(src), @gpui.image_with(src, loading, fallback),
 @gpui.svg(src, color~, width~, height~), @gpui.canvas(ops, w, h),
-@gpui.list(key, count, fn(index) { ... }), @gpui.spacer(), @gpui.el(tag)
+@gpui.canvas_paths(paths, w, h),
+@gpui.list(key, count, fn(index) { ... }), @gpui.spacer(), @gpui.el(tag),
+@gpui.anchored(child, x, y, priority~), @gpui.deferred(child, priority~)
 ```
 
 Canvas ops: `canvas_rect`, `canvas_circle`, `canvas_line`, and `canvas_text`
-with coordinates as fractions of the canvas box.
+with coordinates as fractions of the canvas box. Vector paths use
+`canvas_path(commands, fill~, stroke~, width~, dash~)` with `path_move`,
+`path_line`, `path_quad`, `path_cubic`, `path_arc` and `path_close`.
 
 Builders on `Node`:
 
 - identity: `named(id)` for stable ids used by `focus`/`scroll_to`
 - children: `child`, `children`
 - events: `on`, `on_click`, `on_mouse_down`, `on_mouse_up`, `on_mouse_move`,
-  `on_hover`, `on_scroll`, `on_key_down`, `on_key_up`, `on_drop`, `on_focus`,
-  `on_blur`, `drag_with(payload, ghost_color~, ghost_label~)`
+  `on_mouse_window(kinds)`, `on_hover`, `on_scroll`, `on_key_down`, `on_key_up`,
+  `on_drop`, `on_focus`, `on_blur`,
+  `drag_with(payload, ghost_color~, ghost_label~)`
 - layout: `flex_row`, `flex_col`, `flex_wrap`, `grid`, `items_center`,
   `items_start`, `items_end`, `items_stretch`, `align_self`,
   `justify_center`, `justify_start`, `justify_end`, `justify_between`, `gap`,
   `row_gap`, `column_gap`, `grow`, `shrink`, `basis`, `aspect_ratio`
 - box: `p`, `px`, `py`, `pt`, `pr`, `pb`, `pl`, `m`, `mx`, `my`, `mt`, `mb`,
   `w`, `h`, `w_full`, `h_full`, `w_percent`, `h_percent`, `min_w`, `min_h`,
-  `max_w`, `max_h`, `bg`, `bg_gradient`, `color`/`text_color`, `border`,
-  `border_color`, `border_dashed`, `border_top/right/bottom/left`, `rounded`,
-  `shadow`, `opacity`
+  `max_w`, `max_h`, `bg`, `bg_gradient(..., color_space~)`,
+  `color`/`text_color`, `border`, `border_color`, `border_dashed`,
+  `border_top/right/bottom/left`, `rounded`, `rounded_corners(tl, tr, br, bl)`,
+  `pattern_slash(color, width~, interval~)`, `shadow`, `opacity`
+- grid depth: `grid_rows`, `col_span`, `row_span`
+- refinements: `hover_style(key, value)`, `active_style(key, value)`,
+  `focus_style(key, value)`
 - position: `absolute`, `relative`, `top`, `right`, `bottom`, `left`
 - overflow: `overflow_y_scroll`, `overflow_x_scroll`, `overflow_hidden`
 - text: `text_size`, `font_weight`, `font_family`, `italic`, `underline`,
-  `strikethrough`, `line_clamp`, `disable_ligatures`, `line_height`,
-  `text_center`, `text_right`, `ellipsis`
+  `strikethrough`, `underline_style(color~, thickness~, wavy~)`,
+  `strikethrough_style(color~, thickness~)`, `line_clamp`,
+  `disable_ligatures`, `line_height`, `text_center`, `text_right`, `ellipsis`,
+  `white_space(value)`, `text_overflow_truncate()`
 - focus: `focusable(tab_index~, tab_stop~)`, `focus_ring(color, width~)`
 - motion: `animate_opacity(from, to, duration_ms~, easing~)`,
   `pulse_opacity(from, to, duration_ms~, easing~)`
@@ -203,12 +282,58 @@ Window API:
   .titlebar("normal").app_id("example.app")
   .resizable(true).movable(true).minimizable(true)
   .background("opaque").decorations("server"))
+
+// multi-window
+@gpui.open_window(@gpui.RunOptions::new()
+  .title("Inspector").size(380, 660)
+  .kind("floating").tag("inspector"))   // kind: normal|popup|floating
+@gpui.window_id()                       // current window, 0 outside
+@gpui.window_tag()                      // app tag from RunOptions::tag
+@gpui.window_info()                     // id, tag, bounds, scale, active, ...
+@gpui.window_bounds()                   // (x, y, w, h)
+@gpui.scale_factor(), @gpui.is_active(), @gpui.is_fullscreen(),
+@gpui.is_minimized(), @gpui.is_maximized(), @gpui.window_title()
+@gpui.resize_window(w, h), set_bounds(x, y, w, h)
+@gpui.set_fullscreen(bool), set_minimized(bool), set_maximized(bool)
+@gpui.close_window()                    // current window
+@gpui.close_window_id(id)
+
 @gpui.set_title("New title")
 @gpui.minimize()
 @gpui.toggle_fullscreen()
-@gpui.close_window()
 @gpui.quit()
 @gpui.after(100UL, 1L)     // timer event with timerId = 1
+```
+
+`set_bounds` sets the size; gpui 0.2.2 has no public position setter after a
+window exists, so `x`/`y` are accepted but not applied.
+
+Shortcuts, dialogs, timers, clipboard and displays:
+
+```moonbit
+@gpui.bind_keys("cmd-s=save; cmd-o=open")   // keyboard fires a keyAction event
+@gpui.menu_action_with_key("Save", 11, "cmd-s")  // macOS displays the shortcut
+
+@gpui.open_paths(request_id=1L, prompt="Choose a file")
+@gpui.open_paths(request_id=2L, files=false, directories=true)  // folder
+@gpui.open_paths(request_id=3L, multiple=true)                  // multi-select
+@gpui.new_path(request_id=10L, suggested_name="notes.txt")
+
+@gpui.tick(7L, 250)        // repeating; timerEvent {timerKind:"tick"}
+@gpui.tick_stop(7L)
+@gpui.delay(8L, 800)       // one-shot; timerEvent {timerKind:"delay"}
+@gpui.delay_cancel(8L)
+@gpui.animation(9L, 2000, "easeInOut")
+@gpui.animation_pause(9L); @gpui.animation_resume(9L); @gpui.animation_stop(9L)
+@gpui.animation_phase(9L)  // eased 0..1
+@gpui.animation_state(9L)  // {phase, raw, state, running}
+@gpui.easing_at("easeOut", 0.5)
+
+@gpui.write_clipboard("text")
+@gpui.read_clipboard()     // last value read by the shim
+@gpui.request_clipboard()  // dispatches a clipboard event {text}
+@gpui.displays()           // [{id, x, y, width, height}]
+@gpui.primary_display()    // Display?
 ```
 
 Focus, scrolling, menus and prompts:
@@ -243,21 +368,29 @@ macOS becomes the application menu. GPUI 0.2.2 has no checked menu item, so
 the demo emulates one by prefixing the label with `✓` and reinstalling the
 menus.
 
-Events expose `kind()`, `target()`, `key`, `key_char`, `button`, `x`, `y`,
-`delta_x`, `delta_y`, `hovered`, `menu_id`, `prompt_id`, `answer`, `width`,
-`height`, `focused_id`, `payload_json()`, `payload_text()`, modifiers
-(`shift`, `ctrl`, `alt`, `cmd`), `command()`, and `timer_id`.
+Events expose `kind()`, `target()`, `window_id()`, `action_name()`,
+`request_id()`, `paths()`, `path()`, `cancelled()`, `key`, `key_char`,
+`button`, `x`, `y`, `delta_x`, `delta_y`, `hovered`, `menu_id`, `prompt_id`,
+`answer`, `width`, `height`, `focused_id`, `payload_json()`,
+`payload_text()`, `cursor`, `anchor`, `selected`, `lines`, `mouse_event`,
+`box_w`, `box_h`, `clipboard`, modifiers (`shift`, `ctrl`, `alt`, `cmd`),
+`command()`, `timer_id`, and `timer_kind`.
 
 ## Keyboard input
 
 The root owns a GPUI `FocusHandle`, so app-level key events arrive as
 `keyDown`/`keyUp` on the root (used for `⌘1`–`⌘7`, `⌘T`, `Esc`). Tab and
-Shift-Tab move focus between tab stops.
+Shift-Tab move focus between tab stops. `bind_keys` installs real GPUI key
+bindings that dispatch `keyAction` events; menu items with `keys` display and
+fire their macOS shortcut.
 
-`@gpui.input` is a real focusable GPUI entity with its own `FocusHandle` and
-caret. Click it, type, Backspace/Delete edits, Left/Right/Home/End move the
-caret, `⌘C`/`⌘V` copy and paste the whole value, and Enter emits `submit`. It
-is not a full `EntityInputHandler` yet: no IME, selection, or drag-select.
+`@gpui.input` is a focusable single-line field. `@gpui.editor` is a
+multi-line field with selection (`StyledText` highlight), line moves,
+Home/End/PgUp/PgDn, clipboard cut/copy/paste, and an undo/redo stack; Enter
+inserts a newline and ⌘Enter submits. Both are still built on GPUI's raw key
+events rather than `EntityInputHandler`: IME composition and point-based mouse
+caret placement are not implemented, and clicking either field puts the caret
+at the end.
 
 ## Demo
 
@@ -265,23 +398,30 @@ is not a full `EntityInputHandler` yet: no IME, selection, or drag-select.
 
 - **Overview** — counter, stat cards, GPUI timer, activity log (toggleable
   from the menu), modal
-- **Widgets** — real input field, todo filters, progress segments,
+- **Widgets** — input field and todos, filters, progress segments,
   rounded/shadow/opacity/per-side-border swatches, hover/active buttons,
   scrolling list, absolute-positioned modal
-- **Canvas** — stroked grid and axis paths, painted bars and dots, canvas text,
-  three-column grid, local PNG image
+- **Canvas** — painted bars, dots, text and grid; a Bezier area chart with a
+  dashed guide and an arc; three-column grid; local PNG; loading skeleton and
+  missing-image fallback
 - **Timeline** — keyboard focus report, laps, explanation
-- **Settings** — dark/light/nord themes, accent colors, window options and
-  controls, destructive-action prompt, font scale
+- **Settings** — themes, accents, window controls and live geometry
+  readout, multi-window (floating inspector, popup palette), native file and
+  folder dialogs plus a two-prompt queue, checkbox/slider/progress/tooltip
+  components, an anchored popover, clipboard round-trip, display list, font
+  scale
 - **About** — what the binding offers and where it stops
-- **Lab** — 10,000-row virtual list with jump-to-top/bottom, drag and drop
-  with a ghost, focusable cards with a focus ring and tab order, gradient and
-  tinted SVG, pulsing and fade-in animations, rich text, native prompt, and
-  live window/menu readouts
+- **Lab** — 10,000-row virtual list, drag and drop, focus/tab order, gradient
+  and tinted SVG, opacity animation, rich text, a multi-line notes editor with
+  undo/redo, styled runs, style-depth gallery (corner radii, grid spans, slash
+  pattern, OKLab gradient, wavy underline, truncation, focus refinement),
+  tick/delay/animation clocks, custom scrollbar, sortable data table, tree,
+  keyboard list navigation, and live window/menu/prompt/path/clipboard
+  readouts
 
-Keyboard: `⌘1`–`⌘7` switch pages, `⌘T` cycles the theme, Tab moves focus, `Esc`
-closes the modal. The menu bar offers About, an activity-log check item, Quit,
-and a Theme submenu.
+Keyboard: `⌘1`–`⌘7` switch pages, `⌘T` cycles the theme, `⌘K` opens the
+palette, `⇧⌘I` opens the inspector, Tab moves focus, `Esc` closes the modal.
+The File menu carries Open… (⌘O), Save (⌘S), Save As… (⇧⌘S) and Quit (⌘Q).
 
 ## Comparison with `gmlewis/gpuix-svelte`
 
@@ -316,24 +456,33 @@ surface.
   and windowing flags.
 - The tree is serialized to JSON every frame. It is fine for a demo; a
   retained/imperative tree API would be the next step for large apps.
-- Text input has no IME, selection, or drag-select.
+- Text input and the editor have no IME composition and no point-based mouse
+  caret placement or drag-select; clicking puts the caret at the end. A full
+  `EntityInputHandler`/`ElementInputHandler` port is the next step.
 - Font features are limited to turning `calt` ligatures off; arbitrary
   OpenType feature tags (`font_features`) are not exposed.
-- Multiple windows are out of scope for now: the shim owns one root view and
-  one callback pair. Supporting several windows means one root, callback pair
-  and event queue per window, plus a `open_window`/`close_window` API and
-  per-window event routing; that refactor was deferred until the single-window
-  API settled.
+- One MoonBit `App` object backs every window. Views branch on `window_id()`
+  or `window_tag()`; there is no separate MoonBit state object per window.
+  Every event repaints all windows so shared state stays current.
+- `set_bounds` cannot move an existing window: gpui 0.2.2 has no public
+  position setter. Window kinds are `normal`, `popup` and `floating`.
 - Accessibility props are out of scope: gpui 0.2.2 exposes no `aria_*`,
   `role`, or accessibility-node API to forward, so there is nothing to bind.
 - Menu items cannot show a native checkmark in gpui 0.2.2; the demo emulates a
   checked item by relabeling it.
 - A linear gradient supports two stops in this GPUI version; per-side border
-  colors are not supported (only per-side widths).
-- Animations are opacity-only: gpui 0.2.2 exposes no generic transform/scale
-  style, so the animation node interpolates opacity and easing.
+  colors are not supported (only per-side widths). Color spaces are sRGB and
+  OKLab only.
+- gpui 0.2.2 has no z-index, generic transform/rotate, box-sizing or radial
+  gradients; `deferred`/`with_priority` controls paint order instead.
+- Animations are opacity-only as a style, but named animation clocks expose an
+  eased phase the app can drive any layout value with.
 - Image and SVG paths are resolved against the working directory, then against
-  the repository root; a packaged app should pass absolute paths.
+  the repository root; a packaged app should pass absolute paths. Loading
+  state is a short first-frame skeleton, not a real asset-loading callback.
+- Clipboard reads are asynchronous: `request_clipboard()` dispatches a
+  `clipboard` event, while `read_clipboard()` returns the last cached value.
+  Displays report id and bounds only (no per-display scale or color space).
 - GPUI elements are rebuilt every frame; stable element ids are used for
   interaction, focus, scrolling and animation state.
 - The static library path in `examples/demo/moon.pkg` is relative to this
@@ -345,13 +494,16 @@ surface.
 ```
 moon.mod, moon.pkg          MoonBit module `gmlewis/gpui`
 ffi.mbt                     extern "C" declarations and the shim ABI
-api.mbt                     run/options, window, menus, prompts, focus, scrolling
+api.mbt                     run/options, windows, menus, dialogs, prompts,
+                            keys, timers, focus, scrolling, clipboard, displays
 node.mbt                    Node, builders, canvas ops, JSON serialization
 style.mbt                   Style properties
 event.mbt                   Event parsing
 event_test.mbt, style_test.mbt   headless unit tests
 native/gpui_shim/           Rust GPUI → C ABI static library
 examples/demo/              the seven-page demo
+examples/demo/components.mbt  checkbox, slider, progress, scrollbar, tooltip,
+                            data table, tree, keyboard list
 examples/hello/             a small counter smoke test
 assets/                     the mascot PNG and the tintable logo SVG
 build.sh, run.sh            shim build + native run

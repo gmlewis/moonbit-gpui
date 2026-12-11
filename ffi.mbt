@@ -12,9 +12,47 @@ extern "C" fn gpui_run_with_options_ffi(
 
 ///|
 extern "C" fn gpui_register_rows_ffi(
-  cb : FuncRef[((Bytes, Int32, Int32) -> Bytes, Bytes, Int32, Int32) -> Bytes],
-  closure : (Bytes, Int32, Int32) -> Bytes,
+  cb : FuncRef[
+    ((Int64, Bytes, Int32, Int32) -> Bytes, Int64, Bytes, Int32, Int32) -> Bytes,
+  ],
+  closure : (Int64, Bytes, Int32, Int32) -> Bytes,
 ) = "gpui_register_rows"
+
+///|
+#borrow(value)
+extern "C" fn gpui_open_window_ffi(value : Bytes) = "gpui_open_window"
+
+///|
+extern "C" fn gpui_window_id_ffi() -> Int64 = "gpui_window_id"
+
+///|
+extern "C" fn gpui_window_tag_ffi() -> Bytes = "gpui_window_tag"
+
+///|
+extern "C" fn gpui_window_state_ffi() -> Bytes = "gpui_window_state"
+
+///|
+extern "C" fn gpui_set_fullscreen_ffi(value : Int32) = "gpui_set_fullscreen"
+
+///|
+extern "C" fn gpui_set_minimized_ffi(value : Int32) = "gpui_set_minimized"
+
+///|
+extern "C" fn gpui_set_maximized_ffi(value : Int32) = "gpui_set_maximized"
+
+///|
+extern "C" fn gpui_resize_ffi(width : Double, height : Double) = "gpui_resize"
+
+///|
+extern "C" fn gpui_set_bounds_ffi(
+  x : Double,
+  y : Double,
+  width : Double,
+  height : Double,
+) = "gpui_set_bounds"
+
+///|
+extern "C" fn gpui_close_window_id_ffi(id : Int64) = "gpui_close_window_id"
 
 ///|
 #borrow(title)
@@ -36,12 +74,75 @@ extern "C" fn gpui_quit_ffi() = "gpui_quit"
 extern "C" fn gpui_after_ffi(ms : UInt64, timer_id : Int64) = "gpui_after"
 
 ///|
+extern "C" fn gpui_tick_ffi(id : Int64, ms : Double) = "gpui_tick"
+
+///|
+extern "C" fn gpui_tick_stop_ffi(id : Int64) = "gpui_tick_stop"
+
+///|
+extern "C" fn gpui_delay_ffi(id : Int64, ms : Double) = "gpui_delay"
+
+///|
+extern "C" fn gpui_delay_cancel_ffi(id : Int64) = "gpui_delay_cancel"
+
+///|
+#borrow(easing)
+extern "C" fn gpui_animation_ffi(id : Int64, ms : Double, easing : Bytes) = "gpui_animation"
+
+///|
+extern "C" fn gpui_animation_pause_ffi(id : Int64) = "gpui_animation_pause"
+
+///|
+extern "C" fn gpui_animation_resume_ffi(id : Int64) = "gpui_animation_resume"
+
+///|
+extern "C" fn gpui_animation_stop_ffi(id : Int64) = "gpui_animation_stop"
+
+///|
+extern "C" fn gpui_animation_phase_ffi(id : Int64) -> Double = "gpui_animation_phase"
+
+///|
+extern "C" fn gpui_animation_state_ffi(id : Int64) -> Bytes = "gpui_animation_state"
+
+///|
+#borrow(name)
+extern "C" fn gpui_easing_at_ffi(name : Bytes, t : Double) -> Double = "gpui_easing_at"
+
+///|
+extern "C" fn gpui_read_clipboard_ffi() -> Bytes = "gpui_read_clipboard"
+
+///|
+extern "C" fn gpui_request_clipboard_ffi() = "gpui_request_clipboard"
+
+///|
+#borrow(value)
+extern "C" fn gpui_write_clipboard_ffi(value : Bytes) = "gpui_write_clipboard"
+
+///|
+extern "C" fn gpui_displays_ffi() -> Bytes = "gpui_displays"
+
+///|
+extern "C" fn gpui_primary_display_ffi() -> Bytes = "gpui_primary_display"
+
+///|
 #borrow(value)
 extern "C" fn gpui_set_menus_ffi(value : Bytes) = "gpui_set_menus"
 
 ///|
 #borrow(value)
+extern "C" fn gpui_bind_keys_ffi(value : Bytes) = "gpui_bind_keys"
+
+///|
+#borrow(value)
 extern "C" fn gpui_prompt_ffi(value : Bytes) = "gpui_prompt"
+
+///|
+#borrow(value)
+extern "C" fn gpui_prompt_for_paths_ffi(value : Bytes) = "gpui_prompt_for_paths"
+
+///|
+#borrow(value)
+extern "C" fn gpui_prompt_for_new_path_ffi(value : Bytes) = "gpui_prompt_for_new_path"
 
 ///|
 #borrow(id)
@@ -74,3 +175,11 @@ extern "C" fn gpui_scroll_offset_ffi(id : Bytes) -> Bytes = "gpui_scroll_offset"
 ///|
 #borrow(id)
 extern "C" fn gpui_list_offset_ffi(id : Bytes) -> Bytes = "gpui_list_offset"
+
+///|
+#borrow(id)
+extern "C" fn gpui_editor_undo_ffi(id : Bytes) = "gpui_editor_undo"
+
+///|
+#borrow(id)
+extern "C" fn gpui_editor_redo_ffi(id : Bytes) = "gpui_editor_redo"

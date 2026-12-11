@@ -6,48 +6,284 @@
 
 use std::borrow::Cow;
 use std::cell::{Cell, RefCell};
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::ffi::{c_char, c_void, CStr};
 use std::rc::Rc;
 use std::slice;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use gpui::prelude::*;
 use gpui::{
-    actions, canvas, div, img, linear_color_stop, linear_gradient, point, px, quad, relative, rgb,
-    rgba, size, svg, transparent_black, uniform_list, Action as GpuiAction, AlignItems, AlignSelf, AnyElement,
-    Animation, AnimationExt, App, Application, AssetSource, Bounds, ClipboardItem, ClickEvent, Context,
-    CursorStyle, ElementId, Entity, EntityId, FocusHandle, FontWeight, Hsla, InteractiveElement,
-    IntoElement, KeyDownEvent, Length, Menu, MenuItem, MouseButton, ParentElement, PromptButton,
+    actions, anchored, canvas, deferred, div, img, linear_color_stop, linear_gradient,
+    pattern_slash, point, px, quad, relative, rgb,
+    rgba, size, svg, transparent_black, uniform_list, Action as GpuiAction, AlignItems, AlignSelf,
+    AnyElement, AnyWindowHandle, Animation, AnimationExt, App, Application, AssetSource, Bounds,
+    ClipboardItem, ClickEvent, ColorSpace, Context, Corner, CornersRefinement,
+    CursorStyle, DispatchPhase, ElementId, Entity, EntityId, FocusHandle, FontStyle, FontWeight,
+    GridLocation, GridPlacement,
+    HighlightStyle, Hsla, InteractiveElement,
+    IntoElement, KeyBinding, KeyDownEvent, Length, Menu, MenuItem, MouseButton, MouseDownEvent,
+    MouseMoveEvent, MouseUpEvent, ParentElement, PathPromptOptions,
+    PromptButton,
     PromptLevel, Render, ScrollDelta, ScrollHandle, SharedString, Stateful,
-    StatefulInteractiveElement, Styled, SystemMenuType, Timer, TitlebarOptions,
-    UniformListScrollHandle, UniformListScrollState, Window, WindowBackgroundAppearance,
-    WindowBounds, WindowDecorations,
+    StatefulInteractiveElement, StrikethroughStyle, Styled, StyledText, SystemMenuType, TextOverflow,
+    Timer, TitlebarOptions,
+    UniformListScrollHandle, UniformListScrollState, UnderlineStyle, Window, WindowBackgroundAppearance,
+    WindowBounds, WindowDecorations, WindowKind,
     WindowOptions,
 };
 use serde_json::{json, Value};
 
 type ViewFn = extern "C" fn(*mut c_void) -> *mut u8;
 type EventFn = extern "C" fn(*mut c_void, *mut u8);
-type RowsFn = extern "C" fn(*mut c_void, *mut u8, i32, i32) -> *mut u8;
+type RowsFn = extern "C" fn(*mut c_void, i64, *mut u8, i32, i32) -> *mut u8;
 
 extern "C" {
     fn moonbit_make_bytes(len: i32, init: i32) -> *mut u8;
     fn moonbit_decref(obj: *mut c_void);
 }
 
+/// Per-window facts the app can read back through the ABI.
+#[derive(Clone)]
+struct WindowState {
+    bounds: Option<Bounds<gpui::Pixels>>,
+    active: bool,
+    fullscreen: bool,
+    minimized: bool,
+    maximized: bool,
+    scale: f32,
+    title: String,
+}
+
+impl Default for WindowState {
+    fn default() -> Self {
+        Self {
+            bounds: None,
+            active: false,
+            fullscreen: false,
+            minimized: false,
+            maximized: false,
+            scale: 1.0,
+            title: String::new(),
+        }
+    }
+}
+
 thread_local! {
     static VIEW: Cell<Option<(ViewFn, *mut c_void)>> = const { Cell::new(None) };
     static EVENT: Cell<Option<(EventFn, *mut c_void)>> = const { Cell::new(None) };
     static ROWS: Cell<Option<(RowsFn, *mut c_void)>> = const { Cell::new(None) };
-    static ROOT: Cell<Option<u64>> = const { Cell::new(None) };
+    static NEXT_WINDOW_ID: Cell<u64> = const { Cell::new(1) };
+    static CURRENT_WINDOW: Cell<u64> = const { Cell::new(0) };
+    static WINDOWS: RefCell<HashMap<u64, AnyWindowHandle>> = RefCell::new(HashMap::new());
+    static WINDOW_TAGS: RefCell<HashMap<u64, String>> = RefCell::new(HashMap::new());
+    static WINDOW_STATE: RefCell<HashMap<u64, WindowState>> = RefCell::new(HashMap::new());
+    static ROOTS: RefCell<HashMap<u64, u64>> = RefCell::new(HashMap::new());
     static QUEUE: RefCell<Vec<Action>> = const { RefCell::new(Vec::new()) };
-    static FOCUS: RefCell<HashMap<String, FocusHandle>> = RefCell::new(HashMap::new());
-    static SCROLL: RefCell<HashMap<String, ScrollHandle>> = RefCell::new(HashMap::new());
-    static LIST_SCROLL: RefCell<HashMap<String, UniformListScrollHandle>> =
+    static FOCUS: RefCell<HashMap<(u64, String), FocusHandle>> = RefCell::new(HashMap::new());
+    static SCROLL: RefCell<HashMap<(u64, String), ScrollHandle>> = RefCell::new(HashMap::new());
+    static LIST_SCROLL: RefCell<HashMap<(u64, String), UniformListScrollHandle>> =
         RefCell::new(HashMap::new());
-    static LIST_COUNT: RefCell<HashMap<String, usize>> = RefCell::new(HashMap::new());
-    static FOCUSED_ID: RefCell<String> = const { RefCell::new(String::new()) };
+    static LIST_COUNT: RefCell<HashMap<(u64, String), usize>> = RefCell::new(HashMap::new());
+    static FOCUSED_ID: RefCell<HashMap<u64, String>> = RefCell::new(HashMap::new());
+    static EDITORS: RefCell<HashMap<(u64, String), Entity<TextInput>>> =
+        RefCell::new(HashMap::new());
+    static IMAGE_SEEN: RefCell<HashMap<(u64, String), Instant>> = RefCell::new(HashMap::new());
+    static DISPLAYS: RefCell<Vec<Value>> = RefCell::new(Vec::new());
+    static PRIMARY_DISPLAY: RefCell<Value> = RefCell::new(Value::Null);
+    static CLIPBOARD: RefCell<String> = const { RefCell::new(String::new()) };
+}
+
+/// Sets the window id that callbacks and events belong to, restoring it on drop.
+struct WindowCtx(u64);
+
+impl WindowCtx {
+    fn enter(id: u64) -> Self {
+        let previous = CURRENT_WINDOW.with(|cell| cell.replace(id));
+        Self(previous)
+    }
+}
+
+impl Drop for WindowCtx {
+    fn drop(&mut self) {
+        CURRENT_WINDOW.with(|cell| cell.set(self.0));
+    }
+}
+
+fn current_window() -> u64 {
+    CURRENT_WINDOW.with(|cell| cell.get())
+}
+
+fn allocate_window_id() -> u64 {
+    let id = NEXT_WINDOW_ID.with(|cell| cell.get());
+    NEXT_WINDOW_ID.with(|cell| cell.set(id + 1));
+    id
+}
+
+fn window_id_for_handle(handle: AnyWindowHandle) -> Option<u64> {
+    WINDOWS.with(|map| {
+        map.borrow()
+            .iter()
+            .find(|(_, other)| **other == handle)
+            .map(|(id, _)| *id)
+    })
+}
+
+fn active_window_id(cx: &App) -> u64 {
+    cx.active_window()
+        .and_then(window_id_for_handle)
+        .unwrap_or_else(current_window)
+}
+
+/// A native prompt waiting for its turn. `Window::prompt` panics if a second
+/// dialog is raised while one is up, so each window shows one at a time.
+struct PendingPrompt {
+    level: PromptLevel,
+    message: String,
+    detail: Option<String>,
+    labels: Vec<String>,
+    prompt_id: i64,
+}
+
+thread_local! {
+    static PROMPTS: RefCell<HashMap<u64, VecDeque<PendingPrompt>>> = RefCell::new(HashMap::new());
+    static PROMPT_ACTIVE: RefCell<HashSet<u64>> = RefCell::new(HashSet::new());
+}
+
+fn prompt_level(value: &Value) -> PromptLevel {
+    match value.get("level").and_then(|v| v.as_str()) {
+        Some("warning") => PromptLevel::Warning,
+        Some("critical") => PromptLevel::Critical,
+        _ => PromptLevel::Info,
+    }
+}
+
+fn pending_prompt(value: &Value) -> PendingPrompt {
+    let labels: Vec<String> = value
+        .get("buttons")
+        .and_then(|v| v.as_array())
+        .map(|list| {
+            list.iter()
+                .filter_map(|v| v.as_str().map(|s| s.to_owned()))
+                .collect()
+        })
+        .unwrap_or_else(|| vec!["OK".to_owned()]);
+    PendingPrompt {
+        level: prompt_level(value),
+        message: value
+            .get("message")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_owned(),
+        detail: value
+            .get("detail")
+            .and_then(|v| v.as_str())
+            .map(|s| s.to_owned()),
+        labels,
+        prompt_id: value.get("promptId").and_then(|v| v.as_i64()).unwrap_or(0),
+    }
+}
+
+fn enqueue_prompt(window_id: u64, prompt: PendingPrompt) {
+    PROMPTS.with(|prompts| {
+        prompts
+            .borrow_mut()
+            .entry(window_id)
+            .or_default()
+            .push_back(prompt);
+    });
+}
+
+fn show_next_prompt(window_id: u64, window: &mut Window, cx: &mut App) {
+    if PROMPT_ACTIVE.with(|active| active.borrow().contains(&window_id)) {
+        return;
+    }
+    let next = PROMPTS.with(|prompts| {
+        prompts
+            .borrow_mut()
+            .get_mut(&window_id)
+            .and_then(|queue| queue.pop_front())
+    });
+    let Some(prompt) = next else {
+        return;
+    };
+    PROMPT_ACTIVE.with(|active| {
+        active.borrow_mut().insert(window_id);
+    });
+    let buttons: Vec<PromptButton> = prompt
+        .labels
+        .iter()
+        .map(|label| PromptButton::new(SharedString::from(label.clone())))
+        .collect();
+    let prompt_id = prompt.prompt_id;
+    let receiver = window.prompt(
+        prompt.level,
+        &prompt.message,
+        prompt.detail.as_deref(),
+        &buttons,
+        cx,
+    );
+    let task = window.spawn(cx, async move |cx| {
+        let answer = receiver.await.unwrap_or(usize::MAX);
+        let _ = cx.update(|window, cx| {
+            dispatch_event(
+                window_id,
+                "",
+                "prompt",
+                json!({ "promptId": prompt_id, "answer": answer }),
+            );
+            PROMPT_ACTIVE.with(|active| {
+                active.borrow_mut().remove(&window_id);
+            });
+            show_next_prompt(window_id, window, cx);
+            request_root_notify(cx, window_id);
+        });
+    });
+    std::mem::forget(task);
+}
+
+fn path_prompt_json(target: u64, request_id: i64, paths: Option<Vec<String>>) -> (String, Value) {
+    let cancelled = paths.is_none();
+    let list = paths.unwrap_or_default();
+    (
+        "paths".to_owned(),
+        json!({
+            "windowId": target,
+            "requestId": request_id,
+            "paths": list,
+            "cancelled": cancelled,
+        }),
+    )
+}
+
+struct AnimClock {
+    start: Instant,
+    duration_ms: f32,
+    easing: String,
+    paused: bool,
+    elapsed_at_pause: f32,
+    phase: f32,
+    state: String,
+    generation: u64,
+    running: bool,
+}
+
+thread_local! {
+    static TICK_GEN: RefCell<HashMap<(u64, i64), u64>> = RefCell::new(HashMap::new());
+    static DELAY_GEN: RefCell<HashMap<(u64, i64), u64>> = RefCell::new(HashMap::new());
+    static ANIM_CLOCKS: RefCell<HashMap<(u64, i64), Rc<RefCell<AnimClock>>>> =
+        RefCell::new(HashMap::new());
+}
+
+fn animation_generation() -> u64 {
+    static COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+}
+
+/// Eased value of `t` for a named easing.
+fn easing_value(name: &str, t: f32) -> f32 {
+    let t = t.clamp(0.0, 1.0);
+    easing(name)(t)
 }
 
 /// The value dragged by `on_drag` and delivered to `on_drop`.
@@ -89,20 +325,40 @@ impl Render for DragGhost {
 }
 
 enum Action {
-    SetTitle(String),
-    Minimize,
-    Fullscreen,
-    Close,
+    OpenWindow(Value),
+    SetTitle(u64, String),
+    Minimize(u64),
+    Fullscreen(u64),
+    SetFullscreen(u64, bool),
+    SetMinimized(u64, bool),
+    SetMaximized(u64, bool),
+    Resize(u64, f32, f32),
+    Close(u64),
     Quit,
-    After(u64, i64),
+    After(u64, u64, i64),
     SetMenus(Value),
-    Prompt(Value),
-    Focus(String),
-    FocusNext,
-    FocusPrevious,
-    Blur,
-    ScrollTo(String, f32, f32),
-    ListScrollTo(String, usize),
+    BindKeys(String),
+    Prompt(u64, Value),
+    PromptForPaths(u64, Value),
+    PromptForNewPath(u64, Value),
+    Focus(u64, String),
+    FocusNext(u64),
+    FocusPrevious(u64),
+    Blur(u64),
+    ScrollTo(u64, String, f32, f32),
+    ListScrollTo(u64, String, usize),
+    EditorUndo(u64, String),
+    EditorRedo(u64, String),
+    Tick(u64, i64, f32, u64),
+    TickStop(u64, i64),
+    Delay(u64, i64, f32, u64),
+    DelayCancel(u64, i64),
+    AnimationStart(u64, i64, f32, String, u64),
+    AnimationPause(u64, i64),
+    AnimationResume(u64, i64),
+    AnimationStop(u64, i64),
+    ReadClipboard(u64),
+    WriteClipboard(String),
 }
 
 fn bytes_len(ptr: *const u8) -> usize {
@@ -126,9 +382,10 @@ fn make_mbt_bytes(text: &str) -> *mut u8 {
     ptr
 }
 
-fn call_view() -> String {
+fn call_view(window_id: u64) -> String {
     VIEW.with(|slot| match slot.get() {
         Some((f, data)) => {
+            let _guard = WindowCtx::enter(window_id);
             let ptr = f(data);
             if ptr.is_null() {
                 return "{}".to_owned();
@@ -141,11 +398,12 @@ fn call_view() -> String {
     })
 }
 
-fn call_rows(key: &str, start: usize, end: usize) -> String {
+fn call_rows(window_id: u64, key: &str, start: usize, end: usize) -> String {
     ROWS.with(|slot| match slot.get() {
         Some((f, data)) => {
+            let _guard = WindowCtx::enter(window_id);
             let key_ptr = make_mbt_bytes(key);
-            let ptr = f(data, key_ptr, start as i32, end as i32);
+            let ptr = f(data, window_id as i64, key_ptr, start as i32, end as i32);
             unsafe { moonbit_decref(key_ptr as *mut c_void) };
             if ptr.is_null() {
                 return "[]".to_owned();
@@ -159,22 +417,79 @@ fn call_rows(key: &str, start: usize, end: usize) -> String {
 }
 
 fn dispatch(json_text: &str) {
+    let window_id = current_window();
     EVENT.with(|slot| {
         if let Some((f, data)) = slot.get() {
+            let _guard = WindowCtx::enter(window_id);
             let ptr = make_mbt_bytes(json_text);
             f(data, ptr);
         }
     });
 }
 
-fn request_root_notify(cx: &mut App) {
-    if let Some(id) = ROOT.with(|root| root.get()) {
+fn request_root_notify(cx: &mut App, _window_id: u64) {
+    // One MoonBit App object backs every window, so shared state changed by an
+    // event in one window must repaint the others too.
+    let roots: Vec<u64> = ROOTS.with(|map| map.borrow().values().copied().collect());
+    for id in roots {
         cx.notify(EntityId::from(id));
     }
 }
 
+fn display_json(display: &Rc<dyn gpui::PlatformDisplay>) -> Value {
+    let bounds = display.bounds();
+    json!({
+        "id": u32::from(display.id()),
+        "x": f32::from(bounds.origin.x),
+        "y": f32::from(bounds.origin.y),
+        "w": f32::from(bounds.size.width),
+        "h": f32::from(bounds.size.height),
+    })
+}
+
+fn refresh_displays(cx: &App) {
+    let displays: Vec<Value> = cx.displays().iter().map(display_json).collect();
+    DISPLAYS.with(|slot| {
+        *slot.borrow_mut() = displays;
+    });
+    let primary = cx
+        .primary_display()
+        .map(|display| display_json(&display))
+        .unwrap_or(Value::Null);
+    PRIMARY_DISPLAY.with(|slot| {
+        *slot.borrow_mut() = primary;
+    });
+}
+
+fn image_exists(path: &str) -> bool {
+    let direct = std::path::PathBuf::from(path);
+    let beside_repo = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../..")
+        .join(path);
+    direct.exists() || beside_repo.exists()
+}
+
 fn color(value: &Value) -> Option<Hsla> {
     let text = value.as_str()?;
+    let named = match text.to_ascii_lowercase().as_str() {
+        "transparent" => Some(rgba(0x00000000)),
+        "white" => Some(rgb(0xffffff)),
+        "black" => Some(rgb(0x000000)),
+        "red" => Some(rgb(0xff0000)),
+        "green" => Some(rgb(0x008000)),
+        "blue" => Some(rgb(0x0000ff)),
+        "gray" | "grey" => Some(rgb(0x808080)),
+        "yellow" => Some(rgb(0xffff00)),
+        "orange" => Some(rgb(0xffa500)),
+        "purple" => Some(rgb(0x800080)),
+        "pink" => Some(rgb(0xffc0cb)),
+        "teal" => Some(rgb(0x008080)),
+        "cyan" => Some(rgb(0x00ffff)),
+        _ => None,
+    };
+    if let Some(color) = named {
+        return Some(color.into());
+    }
     let hex = text.trim_start_matches('#');
     let number = u32::from_str_radix(hex, 16).ok()?;
     if hex.len() == 8 {
@@ -182,6 +497,42 @@ fn color(value: &Value) -> Option<Hsla> {
     } else {
         Some(rgb(number).into())
     }
+}
+
+/// Applies the arbitrary properties supported in hover/active/focus style
+/// objects to a style refinement.
+fn refine_style(mut style: gpui::StyleRefinement, value: &Value) -> gpui::StyleRefinement {
+    let Some(object) = value.as_object() else {
+        return style;
+    };
+    if let Some(c) = object.get("backgroundColor").and_then(color) {
+        style = style.bg(c);
+    }
+    if let Some(c) = object.get("color").and_then(color) {
+        style = style.text_color(c);
+    }
+    if let Some(w) = object.get("borderWidth").and_then(number) {
+        style = style.border(px(w));
+    }
+    if let Some(c) = object.get("borderColor").and_then(color) {
+        style = style.border_color(c);
+    }
+    if let Some(r) = object.get("borderRadius").and_then(|v| v.as_f64()) {
+        style = style.rounded(px(r as f32));
+    }
+    if let Some(o) = object.get("opacity").and_then(number) {
+        style = style.opacity(o);
+    }
+    if object.get("underline").and_then(|v| v.as_bool()) == Some(true) {
+        style = style.underline();
+    }
+    if object.get("strikethrough").and_then(|v| v.as_bool()) == Some(true) {
+        style = style.line_through();
+    }
+    if object.get("italic").and_then(|v| v.as_bool()) == Some(true) {
+        style = style.italic();
+    }
+    style
 }
 
 fn length(value: &Value) -> Option<Length> {
@@ -411,11 +762,15 @@ where
             }
             let first = stops.first().copied().unwrap_or((rgb(0xffffff).into(), 0.0));
             let last = stops.last().copied().unwrap_or((rgb(0x000000).into(), 1.0));
-            el = el.bg(linear_gradient(
+            let mut background = linear_gradient(
                 angle,
                 linear_color_stop(first.0, first.1),
                 linear_color_stop(last.0, last.1),
-            ));
+            );
+            if g.get("colorSpace").and_then(|v| v.as_str()) == Some("oklab") {
+                background = background.color_space(ColorSpace::Oklab);
+            }
+            el = el.bg(background);
         }
     }
     if let Some(c) = s.get("color").and_then(color) {
@@ -445,6 +800,33 @@ where
     }
     if let Some(r) = s.get("borderRadius").and_then(|v| v.as_f64()) {
         el = el.rounded(px(r as f32));
+    }
+    let corner_keys = [
+        "borderTopLeftRadius",
+        "borderTopRightRadius",
+        "borderBottomRightRadius",
+        "borderBottomLeftRadius",
+    ];
+    if corner_keys.iter().any(|key| s.contains_key(*key)) {
+        let base = s.get("borderRadius").and_then(number).unwrap_or(0.0);
+        let corner = |key: &str| -> gpui::AbsoluteLength {
+            px(s.get(key).and_then(number).unwrap_or(base)).into()
+        };
+        el.style().corner_radii = CornersRefinement {
+            top_left: Some(corner("borderTopLeftRadius")),
+            top_right: Some(corner("borderTopRightRadius")),
+            bottom_right: Some(corner("borderBottomRightRadius")),
+            bottom_left: Some(corner("borderBottomLeftRadius")),
+        };
+    }
+    if let Some(pattern) = s.get("patternSlash").and_then(|v| v.as_object()) {
+        let pattern_color = pattern
+            .get("color")
+            .and_then(color)
+            .unwrap_or_else(|| rgb(0xffffff).into());
+        let pattern_width = pattern.get("width").and_then(number).unwrap_or(1.0);
+        let interval = pattern.get("interval").and_then(number).unwrap_or(6.0);
+        el = el.bg(pattern_slash(pattern_color, pattern_width, interval));
     }
     if let Some(v) = s.get("shadow").and_then(|v| v.as_str()) {
         match v {
@@ -539,6 +921,24 @@ where
         el = el.grid();
         el.style().grid_cols = Some(v as u16);
     }
+    if let Some(v) = s.get("gridRows").and_then(|v| v.as_u64()) {
+        el = el.grid();
+        el.style().grid_rows = Some(v as u16);
+    }
+    if s.contains_key("colSpan") || s.contains_key("rowSpan") {
+        el = el.grid();
+        let mut location = el.style().grid_location.clone().unwrap_or(GridLocation {
+            row: GridPlacement::Auto..GridPlacement::Auto,
+            column: GridPlacement::Auto..GridPlacement::Auto,
+        });
+        if let Some(v) = s.get("colSpan").and_then(|v| v.as_u64()) {
+            location.column = GridPlacement::Auto..GridPlacement::Span(v as u16);
+        }
+        if let Some(v) = s.get("rowSpan").and_then(|v| v.as_u64()) {
+            location.row = GridPlacement::Auto..GridPlacement::Span(v as u16);
+        }
+        el.style().grid_location = Some(location);
+    }
     if let Some(v) = s.get("aspectRatio").and_then(number) {
         el.style().aspect_ratio = Some(v);
     }
@@ -551,6 +951,45 @@ where
     }
     if s.get("textEllipsis").and_then(|v| v.as_bool()) == Some(true) {
         el = el.text_ellipsis();
+    }
+    if let Some(v) = s.get("textOverflow").and_then(|v| v.as_str()) {
+        if v == "truncate" {
+            el = el.text_overflow(TextOverflow::Truncate("…".into()));
+        }
+    }
+    if let Some(v) = s.get("whiteSpace").and_then(|v| v.as_str()) {
+        el = match v {
+            "nowrap" => el.whitespace_nowrap(),
+            _ => el.whitespace_normal(),
+        };
+    }
+    let underline_extra = s.contains_key("underlineColor")
+        || s.contains_key("underlineThickness")
+        || s.contains_key("underlineWavy");
+    if underline_extra {
+        let text_style = el.text_style().get_or_insert_with(Default::default);
+        let mut underline = text_style.underline.unwrap_or_default();
+        if let Some(c) = s.get("underlineColor").and_then(color) {
+            underline.color = Some(c);
+        }
+        if let Some(t) = s.get("underlineThickness").and_then(number) {
+            underline.thickness = px(t);
+        }
+        if s.get("underlineWavy").and_then(|v| v.as_bool()) == Some(true) {
+            underline.wavy = true;
+        }
+        text_style.underline = Some(underline);
+    }
+    if s.contains_key("strikethroughColor") || s.contains_key("strikethroughThickness") {
+        let text_style = el.text_style().get_or_insert_with(Default::default);
+        let mut strike = text_style.strikethrough.unwrap_or_default();
+        if let Some(c) = s.get("strikethroughColor").and_then(color) {
+            strike.color = Some(c);
+        }
+        if let Some(t) = s.get("strikethroughThickness").and_then(number) {
+            strike.thickness = px(t);
+        }
+        text_style.strikethrough = Some(strike);
     }
     if let Some(v) = s.get("cursor").and_then(|v| v.as_str()) {
         el.style().mouse_cursor = Some(cursor_style(v));
@@ -577,6 +1016,20 @@ where
     if let Some(c) = s.get("activeBackground").and_then(color) {
         el = el.active(move |style| style.bg(c));
     }
+    if let Some(hover_style) = s.get("hoverStyle") {
+        let hover_style = hover_style.clone();
+        el = el.hover(move |style| refine_style(style, &hover_style));
+    }
+    if let Some(active_style) = s.get("activeStyle") {
+        let active_style = active_style.clone();
+        el = el.active(move |style| refine_style(style, &active_style));
+    }
+    if focused {
+        if let Some(focus_style) = s.get("focusStyle") {
+            let current = el.style().clone();
+            *el.style() = refine_style(current, focus_style);
+        }
+    }
     el
 }
 
@@ -598,35 +1051,39 @@ fn button_number(button: MouseButton) -> i32 {
     }
 }
 
-fn dispatch_event(id: &str, kind: &str, detail: Value) {
+fn dispatch_event(window_id: u64, id: &str, kind: &str, detail: Value) {
     let mut event = detail;
     if let Value::Object(map) = &mut event {
         map.insert("id".to_owned(), json!(id));
         map.insert("type".to_owned(), json!(kind));
+        map.insert("windowId".to_owned(), json!(window_id));
     }
+    let _guard = WindowCtx::enter(window_id);
     dispatch(&event.to_string());
 }
 
-fn focus_handle_for(id: &str, cx: &mut App) -> FocusHandle {
-    let existing = FOCUS.with(|map| map.borrow().get(id).cloned());
+fn focus_handle_for(window_id: u64, id: &str, cx: &mut App) -> FocusHandle {
+    let key = (window_id, id.to_owned());
+    let existing = FOCUS.with(|map| map.borrow().get(&key).cloned());
     if let Some(handle) = existing {
         return handle;
     }
     let handle = cx.focus_handle();
     FOCUS.with(|map| {
-        map.borrow_mut().insert(id.to_owned(), handle.clone());
+        map.borrow_mut().insert(key, handle.clone());
     });
     handle
 }
 
-fn scroll_handle_for(id: &str) -> ScrollHandle {
-    let existing = SCROLL.with(|map| map.borrow().get(id).cloned());
+fn scroll_handle_for(window_id: u64, id: &str) -> ScrollHandle {
+    let key = (window_id, id.to_owned());
+    let existing = SCROLL.with(|map| map.borrow().get(&key).cloned());
     if let Some(handle) = existing {
         return handle;
     }
     let handle = ScrollHandle::new();
     SCROLL.with(|map| {
-        map.borrow_mut().insert(id.to_owned(), handle.clone());
+        map.borrow_mut().insert(key, handle.clone());
     });
     handle
 }
@@ -645,14 +1102,15 @@ fn list_row_height(state: &UniformListScrollState, count: usize) -> f32 {
     28.0
 }
 
-fn list_scroll_handle_for(id: &str) -> UniformListScrollHandle {
-    let existing = LIST_SCROLL.with(|map| map.borrow().get(id).cloned());
+fn list_scroll_handle_for(window_id: u64, id: &str) -> UniformListScrollHandle {
+    let key = (window_id, id.to_owned());
+    let existing = LIST_SCROLL.with(|map| map.borrow().get(&key).cloned());
     if let Some(handle) = existing {
         return handle;
     }
     let handle = UniformListScrollHandle::new();
     LIST_SCROLL.with(|map| {
-        map.borrow_mut().insert(id.to_owned(), handle.clone());
+        map.borrow_mut().insert(key, handle.clone());
     });
     handle
 }
@@ -706,15 +1164,75 @@ fn animation_is_pulse(node: &Value) -> bool {
         .unwrap_or(false)
 }
 
+fn apply_path_commands(
+    builder: &mut gpui::PathBuilder,
+    commands: &[Value],
+    origin_x: f32,
+    origin_y: f32,
+    width: f32,
+    height: f32,
+) {
+    let number_at = |command: &Value, index: usize| -> f32 {
+        command
+            .get(index)
+            .and_then(|value| value.as_f64())
+            .unwrap_or(0.0) as f32
+    };
+    let point_at = |command: &Value, index: usize| -> gpui::Point<gpui::Pixels> {
+        point(
+            px(origin_x + width * number_at(command, index)),
+            px(origin_y + height * number_at(command, index + 1)),
+        )
+    };
+    for command in commands {
+        let Some(list) = command.as_array() else {
+            continue;
+        };
+        match list.first().and_then(|value| value.as_str()).unwrap_or("") {
+            "move" => builder.move_to(point_at(command, 1)),
+            "line" => builder.line_to(point_at(command, 1)),
+            "quad" => {
+                builder.curve_to(point_at(command, 3), point_at(command, 1));
+            }
+            "cubic" => {
+                builder.cubic_bezier_to(
+                    point_at(command, 5),
+                    point_at(command, 1),
+                    point_at(command, 3),
+                );
+            }
+            "arc" => {
+                let radii = point(
+                    px(width * number_at(command, 1)),
+                    px(height * number_at(command, 2)),
+                );
+                let rotation = px(number_at(command, 3));
+                let large = command
+                    .get(4)
+                    .and_then(|value| value.as_bool())
+                    .unwrap_or(false);
+                let sweep = command
+                    .get(5)
+                    .and_then(|value| value.as_bool())
+                    .unwrap_or(false);
+                builder.arc_to(radii, rotation, large, sweep, point_at(command, 6));
+            }
+            "close" => builder.close(),
+            _ => {}
+        }
+    }
+}
+
 fn build_node(
     node: &Value,
+    window_id: u64,
     inputs: &HashMap<String, Entity<TextInput>>,
     window: &mut Window,
     cx: &mut App,
     focused_now: &mut Option<String>,
 ) -> AnyElement {
     match node.get("kind").and_then(|v| v.as_str()).unwrap_or("element") {
-        "input" => {
+        "input" | "editor" => {
             let id = node.get("id").and_then(|v| v.as_str()).unwrap_or("");
             match inputs.get(id) {
                 Some(entity) => entity.clone().into_any_element(),
@@ -733,6 +1251,73 @@ fn build_node(
             }
             el.child(img(src).size_full()).into_any_element()
         }
+        "element" if node.get("tag").and_then(|v| v.as_str()) == Some("img_request") => {
+            let id = node.get("id").and_then(|v| v.as_str()).unwrap_or("").to_owned();
+            let src = node.get("data").and_then(|v| v.as_str()).unwrap_or("").to_owned();
+            let key = (window_id, id.clone());
+            let first = IMAGE_SEEN.with(|map| {
+                if map.borrow().contains_key(&key) {
+                    false
+                } else {
+                    map.borrow_mut().insert(key.clone(), Instant::now());
+                    true
+                }
+            });
+            if first {
+                let task = window.spawn(cx, async move |cx| {
+                    Timer::after(Duration::from_millis(200)).await;
+                    let _ = cx.update(|_window, cx| request_root_notify(cx, window_id));
+                });
+                std::mem::forget(task);
+            }
+            let waited = IMAGE_SEEN.with(|map| {
+                map.borrow()
+                    .get(&key)
+                    .map(|seen| seen.elapsed().as_millis() >= 150)
+                    .unwrap_or(true)
+            });
+            let children: Vec<&Value> = node
+                .get("children")
+                .and_then(|v| v.as_array())
+                .map(|list| list.iter().collect())
+                .unwrap_or_default();
+            let mut el: Stateful<gpui::Div> = div()
+                .id(ElementId::Name(format!("{}|{}", window_id, id).into()))
+                .flex_col()
+                .items_center()
+                .justify_center()
+                .overflow_hidden();
+            if let Some(style) = node.get("style") {
+                el = apply_style(el, style, false);
+            }
+            if !image_exists(&src) {
+                return match children.get(1) {
+                    Some(child) => build_node(
+                        child,
+                        window_id,
+                        inputs,
+                        window,
+                        cx,
+                        focused_now,
+                    ),
+                    None => div().into_any_element(),
+                };
+            }
+            if !waited {
+                return match children.first() {
+                    Some(child) => build_node(
+                        child,
+                        window_id,
+                        inputs,
+                        window,
+                        cx,
+                        focused_now,
+                    ),
+                    None => div().into_any_element(),
+                };
+            }
+            el.child(img(src).size_full()).into_any_element()
+        }
         "element" if node.get("tag").and_then(|v| v.as_str()) == Some("svg") => {
             let src = node.get("data").and_then(|v| v.as_str()).unwrap_or("").to_owned();
             let mut el = svg().path(src);
@@ -746,22 +1331,29 @@ fn build_node(
             let data = node.get("data").cloned().unwrap_or_else(|| json!({}));
             let key = data.get("key").and_then(|v| v.as_str()).unwrap_or(&id).to_owned();
             let count = data.get("count").and_then(|v| v.as_u64()).unwrap_or(0) as usize;
-            let handle = list_scroll_handle_for(&key);
+            let handle = list_scroll_handle_for(window_id, &key);
             LIST_COUNT.with(|map| {
-                map.borrow_mut().insert(key.clone(), count);
+                map.borrow_mut().insert((window_id, key.clone()), count);
             });
             let list = uniform_list(
-                ElementId::Name(format!("{}|list", id).into()),
+                ElementId::Name(format!("{}|{}|list", window_id, id).into()),
                 count,
                 move |range, window, cx| {
-                    let rows = call_rows(&key, range.start, range.end);
+                    let rows = call_rows(window_id, &key, range.start, range.end);
                     let parsed: Value = serde_json::from_str(&rows).unwrap_or_else(|_| json!([]));
                     let mut out: Vec<AnyElement> = Vec::new();
                     let empty: HashMap<String, Entity<TextInput>> = HashMap::new();
                     let mut row_focus = None;
                     if let Some(items) = parsed.as_array() {
                         for item in items {
-                            out.push(build_node(item, &empty, window, cx, &mut row_focus));
+                            out.push(build_node(
+                                item,
+                                window_id,
+                                &empty,
+                                window,
+                                cx,
+                                &mut row_focus,
+                            ));
                         }
                     }
                     out
@@ -879,6 +1471,62 @@ fn build_node(
                                 }
                                 continue;
                             }
+                            if kind == "path" {
+                                let commands = op
+                                    .get("commands")
+                                    .and_then(|value| value.as_array())
+                                    .cloned()
+                                    .unwrap_or_default();
+                                let stroke_width = op
+                                    .get("width")
+                                    .and_then(|value| value.as_f64())
+                                    .unwrap_or(2.0) as f32;
+                                let fill_color = op.get("fill").and_then(color);
+                                let stroke_color = op.get("stroke").and_then(color);
+                                let dash: Vec<gpui::Pixels> = op
+                                    .get("dash")
+                                    .and_then(|value| value.as_array())
+                                    .map(|list| {
+                                        list.iter()
+                                            .filter_map(|value| value.as_f64())
+                                            .map(|value| px(value as f32))
+                                            .collect()
+                                    })
+                                    .unwrap_or_default();
+                                if let Some(fill) = fill_color {
+                                    let mut builder = gpui::PathBuilder::fill();
+                                    apply_path_commands(
+                                        &mut builder,
+                                        &commands,
+                                        origin_x,
+                                        origin_y,
+                                        width,
+                                        height,
+                                    );
+                                    if let Ok(path) = builder.build() {
+                                        window.paint_path(path, fill);
+                                    }
+                                }
+                                if let Some(stroke) = stroke_color {
+                                    let mut builder =
+                                        gpui::PathBuilder::stroke(px(stroke_width));
+                                    if !dash.is_empty() {
+                                        builder = builder.dash_array(&dash);
+                                    }
+                                    apply_path_commands(
+                                        &mut builder,
+                                        &commands,
+                                        origin_x,
+                                        origin_y,
+                                        width,
+                                        height,
+                                    );
+                                    if let Ok(path) = builder.build() {
+                                        window.paint_path(path, stroke);
+                                    }
+                                }
+                                continue;
+                            }
                             let quad_bounds = Bounds {
                                 origin: point(
                                     px(origin_x + width * fx),
@@ -902,6 +1550,51 @@ fn build_node(
             .size_full();
             el.child(painted).into_any_element()
         }
+        "element" if node.get("tag").and_then(|v| v.as_str()) == Some("runs") => {
+            let mut full = String::new();
+            let mut highlights: Vec<(std::ops::Range<usize>, HighlightStyle)> = Vec::new();
+            if let Some(runs) = node.get("data").and_then(|v| v.as_array()) {
+                for run in runs {
+                    let text = run.get("text").and_then(|v| v.as_str()).unwrap_or("");
+                    let start = full.len();
+                    full.push_str(text);
+                    let end = full.len();
+                    let mut style = HighlightStyle::default();
+                    if let Some(c) = run.get("color").and_then(color) {
+                        style.color = Some(c);
+                    }
+                    if let Some(c) = run.get("backgroundColor").and_then(color) {
+                        style.background_color = Some(c);
+                    }
+                    if run.get("bold").and_then(|v| v.as_bool()) == Some(true) {
+                        style.font_weight = Some(FontWeight(700.0));
+                    }
+                    if run.get("italic").and_then(|v| v.as_bool()) == Some(true) {
+                        style.font_style = Some(FontStyle::Italic);
+                    }
+                    if run.get("underline").and_then(|v| v.as_bool()) == Some(true) {
+                        style.underline = Some(UnderlineStyle::default());
+                    }
+                    if run.get("strikethrough").and_then(|v| v.as_bool()) == Some(true) {
+                        style.strikethrough = Some(StrikethroughStyle::default());
+                    }
+                    if start < end {
+                        highlights.push((start..end, style));
+                    }
+                }
+            }
+            let mut el: Stateful<gpui::Div> = div()
+                .id(ElementId::Name(format!("{}|runs{}", window_id, full.len()).into()))
+                .text_size(px(16.0))
+                .line_height(px(22.0))
+                .text_color(rgb(0xededed))
+                .whitespace_normal();
+            if let Some(style) = node.get("style") {
+                el = apply_style(el, style, false);
+            }
+            el.child(StyledText::new(full).with_highlights(highlights))
+                .into_any_element()
+        }
         "text" => {
             let text = node.get("value").and_then(|v| v.as_str()).unwrap_or("");
             let mut el: Stateful<gpui::Div> = div()
@@ -915,6 +1608,87 @@ fn build_node(
             }
             el.child(SharedString::from(text.to_owned())).into_any_element()
         }
+        "element" if node.get("tag").and_then(|v| v.as_str()) == Some("anchored") => {
+            let data = node.get("data").cloned().unwrap_or_else(|| json!({}));
+            let mut element = anchored();
+            if let (Some(x), Some(y)) = (
+                data.get("x").and_then(|v| v.as_f64()),
+                data.get("y").and_then(|v| v.as_f64()),
+            ) {
+                element = element.position(point(px(x as f32), px(y as f32)));
+            }
+            element = element.anchor(match data.get("corner").and_then(|v| v.as_str()) {
+                Some("topRight") => Corner::TopRight,
+                Some("bottomLeft") => Corner::BottomLeft,
+                Some("bottomRight") => Corner::BottomRight,
+                _ => Corner::TopLeft,
+            });
+            if data.get("snap").and_then(|v| v.as_bool()).unwrap_or(true) {
+                element = element.snap_to_window();
+            }
+            if let (Some(x), Some(y)) = (
+                data.get("offsetX").and_then(|v| v.as_f64()),
+                data.get("offsetY").and_then(|v| v.as_f64()),
+            ) {
+                element = element.offset(point(px(x as f32), px(y as f32)));
+            }
+            let mut children: Vec<AnyElement> = Vec::new();
+            if let Some(list) = node.get("children").and_then(|v| v.as_array()) {
+                for child in list {
+                    if child.get("kind").and_then(|v| v.as_str()) == Some("text") {
+                        let text = child.get("value").and_then(|v| v.as_str()).unwrap_or("");
+                        children.push(
+                            div()
+                                .child(SharedString::from(text.to_owned()))
+                                .into_any_element(),
+                        );
+                    } else {
+                        children.push(build_node(
+                            child,
+                            window_id,
+                            inputs,
+                            window,
+                            cx,
+                            focused_now,
+                        ));
+                    }
+                }
+            }
+            element.extend(children);
+            let mut any = element.into_any_element();
+            let priority = data
+                .get("priority")
+                .and_then(|v| v.as_u64())
+                .unwrap_or(0) as usize;
+            if priority > 0 {
+                any = deferred(any).with_priority(priority).into_any_element();
+            }
+            any
+        }
+        "element" if node.get("tag").and_then(|v| v.as_str()) == Some("deferred") => {
+            let data = node.get("data").cloned().unwrap_or_else(|| json!({}));
+            let mut children: Vec<AnyElement> = Vec::new();
+            if let Some(list) = node.get("children").and_then(|v| v.as_array()) {
+                for child in list {
+                    if child.get("kind").and_then(|v| v.as_str()) == Some("text") {
+                        let text = child.get("value").and_then(|v| v.as_str()).unwrap_or("");
+                        children.push(div().child(SharedString::from(text.to_owned())).into_any_element());
+                    } else {
+                        children.push(build_node(child, window_id, inputs, window, cx, focused_now));
+                    }
+                }
+            }
+            let child = if children.len() == 1 {
+                children.remove(0)
+            } else {
+                div().flex_col().children(children).into_any_element()
+            };
+            let priority = data
+                .get("priority")
+                .and_then(|v| v.as_u64())
+                .unwrap_or(0) as usize;
+            deferred(child).with_priority(priority).into_any_element()
+        }
         _ => {
             let id = node.get("id").and_then(|v| v.as_str()).unwrap_or("").to_owned();
             let style = node.get("style").cloned().unwrap_or_else(|| json!({}));
@@ -925,9 +1699,11 @@ fn build_node(
             let handle = if focus_key {
                 let idx = style.get("tabIndex").and_then(|v| v.as_i64()).unwrap_or(0) as isize;
                 let stop = style.get("tabStop").and_then(|v| v.as_bool()).unwrap_or(true);
-                let handle = focus_handle_for(&id, cx).tab_index(idx).tab_stop(stop);
+                let handle = focus_handle_for(window_id, &id, cx)
+                    .tab_index(idx)
+                    .tab_stop(stop);
                 FOCUS.with(|map| {
-                    map.borrow_mut().insert(id.clone(), handle.clone());
+                    map.borrow_mut().insert((window_id, id.clone()), handle.clone());
                 });
                 Some(handle)
             } else {
@@ -941,7 +1717,7 @@ fn build_node(
                 *focused_now = Some(id.clone());
             }
             let mut el: Stateful<gpui::Div> = div()
-                .id(ElementId::Name(id.clone().into()))
+                .id(ElementId::Name(format!("{}|{}", window_id, id).into()))
                 .text_size(px(16.0))
                 .line_height(px(22.0))
                 .text_color(rgb(0xededed))
@@ -953,7 +1729,7 @@ fn build_node(
             let scrolls = style.get("overflowY").and_then(|v| v.as_str()) == Some("scroll")
                 || style.get("overflowX").and_then(|v| v.as_str()) == Some("scroll");
             if scrolls {
-                let handle = scroll_handle_for(&id);
+                let handle = scroll_handle_for(window_id, &id);
                 el = el.track_scroll(&handle);
             }
             if let Some(children) = node.get("children").and_then(|v| v.as_array()) {
@@ -962,7 +1738,14 @@ fn build_node(
                         let text = child.get("value").and_then(|v| v.as_str()).unwrap_or("");
                         el = el.child(SharedString::from(text.to_owned()));
                     } else {
-                        el = el.child(build_node(child, inputs, window, cx, focused_now));
+                        el = el.child(build_node(
+                            child,
+                            window_id,
+                            inputs,
+                            window,
+                            cx,
+                            focused_now,
+                        ));
                     }
                 }
             }
@@ -983,58 +1766,64 @@ fn build_node(
                                     ClickEvent::Keyboard(_) => (0, 0.0, 0.0, 1, Value::Null),
                                 };
                                 dispatch_event(
+                                    window_id,
                                     &id,
                                     "click",
                                     json!({ "button": button, "x": x, "y": y, "clickCount": count, "modifiers": modifiers }),
                                 );
-                                drain_actions(window, cx);
-                                request_root_notify(cx);
+                                drain_actions(window_id, window, cx);
+                                request_root_notify(cx, window_id);
                             });
                         }
                         "mouseDown" => {
                             let id = id.clone();
                             el = el.on_mouse_down(MouseButton::Left, move |event, window, cx| {
-                                dispatch_event(&id, "mouseDown", json!({
+                                dispatch_event(window_id, &id, "mouseDown", json!({
                                     "button": button_number(event.button),
                                     "x": f32::from(event.position.x),
                                     "y": f32::from(event.position.y),
                                     "modifiers": modifier_json(&event.modifiers),
                                 }));
-                                drain_actions(window, cx);
-                                request_root_notify(cx);
+                                drain_actions(window_id, window, cx);
+                                request_root_notify(cx, window_id);
                             });
                         }
                         "mouseUp" => {
                             let id = id.clone();
                             el = el.on_mouse_up(MouseButton::Left, move |event, window, cx| {
-                                dispatch_event(&id, "mouseUp", json!({
+                                dispatch_event(window_id, &id, "mouseUp", json!({
                                     "button": button_number(event.button),
                                     "x": f32::from(event.position.x),
                                     "y": f32::from(event.position.y),
                                     "modifiers": modifier_json(&event.modifiers),
                                 }));
-                                drain_actions(window, cx);
-                                request_root_notify(cx);
+                                drain_actions(window_id, window, cx);
+                                request_root_notify(cx, window_id);
                             });
                         }
                         "mouseMove" => {
                             let id = id.clone();
                             el = el.on_mouse_move(move |event, window, cx| {
-                                dispatch_event(&id, "mouseMove", json!({
+                                dispatch_event(window_id, &id, "mouseMove", json!({
                                     "x": f32::from(event.position.x),
                                     "y": f32::from(event.position.y),
                                     "modifiers": modifier_json(&event.modifiers),
                                 }));
-                                drain_actions(window, cx);
-                                request_root_notify(cx);
+                                drain_actions(window_id, window, cx);
+                                request_root_notify(cx, window_id);
                             });
                         }
                         "hover" => {
                             let id = id.clone();
                             el = el.on_hover(move |hovered, window, cx| {
-                                dispatch_event(&id, "hover", json!({ "hovered": hovered }));
-                                drain_actions(window, cx);
-                                request_root_notify(cx);
+                                dispatch_event(
+                                    window_id,
+                                    &id,
+                                    "hover",
+                                    json!({ "hovered": hovered }),
+                                );
+                                drain_actions(window_id, window, cx);
+                                request_root_notify(cx, window_id);
                             });
                         }
                         "scroll" => {
@@ -1044,51 +1833,52 @@ fn build_node(
                                     ScrollDelta::Pixels(point) => (f32::from(point.x), f32::from(point.y)),
                                     ScrollDelta::Lines(point) => (point.x, point.y),
                                 };
-                                dispatch_event(&id, "scroll", json!({
+                                dispatch_event(window_id, &id, "scroll", json!({
                                     "deltaX": dx,
                                     "deltaY": dy,
                                     "x": f32::from(event.position.x),
                                     "y": f32::from(event.position.y),
                                     "modifiers": modifier_json(&event.modifiers),
                                 }));
-                                drain_actions(window, cx);
-                                request_root_notify(cx);
+                                drain_actions(window_id, window, cx);
+                                request_root_notify(cx, window_id);
                             });
                         }
                         "keyDown" => {
                             let id = id.clone();
                             el = el.on_key_down(move |event, window, cx| {
-                                dispatch_event(&id, "keyDown", json!({
+                                dispatch_event(window_id, &id, "keyDown", json!({
                                     "key": event.keystroke.key,
                                     "keyChar": event.keystroke.key_char,
                                     "isHeld": event.is_held,
                                     "modifiers": modifier_json(&event.keystroke.modifiers),
                                 }));
-                                drain_actions(window, cx);
-                                request_root_notify(cx);
+                                drain_actions(window_id, window, cx);
+                                request_root_notify(cx, window_id);
                             });
                         }
                         "keyUp" => {
                             let id = id.clone();
                             el = el.on_key_up(move |event, window, cx| {
-                                dispatch_event(&id, "keyUp", json!({
+                                dispatch_event(window_id, &id, "keyUp", json!({
                                     "key": event.keystroke.key,
                                     "keyChar": event.keystroke.key_char,
                                     "modifiers": modifier_json(&event.keystroke.modifiers),
                                 }));
-                                drain_actions(window, cx);
-                                request_root_notify(cx);
+                                drain_actions(window_id, window, cx);
+                                request_root_notify(cx, window_id);
                             });
                         }
                         "drop" => {
                             let id = id.clone();
                             el = el.on_drop(move |payload: &DragPayload, _window, cx| {
                                 dispatch_event(
+                                    window_id,
                                     &id,
                                     "drop",
                                     json!({ "payload": payload.0.clone() }),
                                 );
-                                request_root_notify(cx);
+                                request_root_notify(cx, window_id);
                             });
                         }
                         _ => {}
@@ -1122,6 +1912,104 @@ fn build_node(
                     });
                 }
             }
+            if let Some(kinds) = node
+                .get("data")
+                .and_then(|data| data.get("mouseWindow"))
+                .and_then(|value| value.as_array())
+            {
+                let wants: Vec<String> = kinds
+                    .iter()
+                    .filter_map(|value| value.as_str().map(|s| s.to_owned()))
+                    .collect();
+                let mouse_id = id.clone();
+                let overlay = div().absolute().top(px(0.0)).left(px(0.0)).w_full().h_full().child(
+                    canvas(
+                        move |_, _, _| (),
+                        move |bounds, _, window, _cx| {
+                            let origin_x = f32::from(bounds.origin.x);
+                            let origin_y = f32::from(bounds.origin.y);
+                            let box_width = f32::from(bounds.size.width);
+                            let box_height = f32::from(bounds.size.height);
+                            if wants.iter().any(|kind| kind == "mouseMove") {
+                                let id = mouse_id.clone();
+                                window.on_mouse_event(
+                                    move |event: &MouseMoveEvent, phase, _window, cx| {
+                                        if !matches!(phase, DispatchPhase::Bubble) {
+                                            return;
+                                        }
+                                        dispatch_event(
+                                            window_id,
+                                            &id,
+                                            "mouseWindow",
+                                            json!({
+                                                "event": "mouseMove",
+                                                "x": f32::from(event.position.x) - origin_x,
+                                                "y": f32::from(event.position.y) - origin_y,
+                                                "w": box_width,
+                                                "h": box_height,
+                                                "modifiers": modifier_json(&event.modifiers),
+                                            }),
+                                        );
+                                        request_root_notify(cx, window_id);
+                                    },
+                                );
+                            }
+                            if wants.iter().any(|kind| kind == "mouseDown") {
+                                let id = mouse_id.clone();
+                                window.on_mouse_event(
+                                    move |event: &MouseDownEvent, phase, _window, cx| {
+                                        if !matches!(phase, DispatchPhase::Bubble) {
+                                            return;
+                                        }
+                                        dispatch_event(
+                                            window_id,
+                                            &id,
+                                            "mouseWindow",
+                                            json!({
+                                                "event": "mouseDown",
+                                                "button": button_number(event.button),
+                                                "x": f32::from(event.position.x) - origin_x,
+                                                "y": f32::from(event.position.y) - origin_y,
+                                                "w": box_width,
+                                                "h": box_height,
+                                                "modifiers": modifier_json(&event.modifiers),
+                                            }),
+                                        );
+                                        request_root_notify(cx, window_id);
+                                    },
+                                );
+                            }
+                            if wants.iter().any(|kind| kind == "mouseUp") {
+                                let id = mouse_id.clone();
+                                window.on_mouse_event(
+                                    move |event: &MouseUpEvent, phase, _window, cx| {
+                                        if !matches!(phase, DispatchPhase::Bubble) {
+                                            return;
+                                        }
+                                        dispatch_event(
+                                            window_id,
+                                            &id,
+                                            "mouseWindow",
+                                            json!({
+                                                "event": "mouseUp",
+                                                "button": button_number(event.button),
+                                                "x": f32::from(event.position.x) - origin_x,
+                                                "y": f32::from(event.position.y) - origin_y,
+                                                "w": box_width,
+                                                "h": box_height,
+                                                "modifiers": modifier_json(&event.modifiers),
+                                            }),
+                                        );
+                                        request_root_notify(cx, window_id);
+                                    },
+                                );
+                            }
+                        },
+                    )
+                    .size_full(),
+                );
+                el = el.child(overlay);
+            }
             if let Some(animation) = animation_of(node) {
                 let (from, to) = animation_bounds(node);
                 let pulse = animation_is_pulse(node);
@@ -1143,30 +2031,42 @@ fn build_node(
 }
 
 struct TextInput {
+    window_id: u64,
     id: String,
     value: String,
     placeholder: String,
     style: Value,
     focus: FocusHandle,
     cursor: usize,
+    anchor: usize,
+    multiline: bool,
+    undo: Vec<(String, usize, usize)>,
+    redo: Vec<(String, usize, usize)>,
 }
 
 impl TextInput {
     fn new(
+        window_id: u64,
         id: String,
         value: String,
         placeholder: String,
         style: Value,
+        multiline: bool,
         cx: &mut Context<Self>,
     ) -> Self {
         let cursor = value.len();
         Self {
+            window_id,
             id,
             value,
             placeholder,
             style,
             focus: cx.focus_handle(),
             cursor,
+            anchor: cursor,
+            multiline,
+            undo: Vec::new(),
+            redo: Vec::new(),
         }
     }
 
@@ -1175,10 +2075,15 @@ impl TextInput {
         value: String,
         placeholder: String,
         style: Value,
+        multiline: bool,
         cx: &mut Context<Self>,
     ) {
         if self.placeholder != placeholder {
             self.placeholder = placeholder;
+        }
+        if self.multiline != multiline {
+            self.multiline = multiline;
+            cx.notify();
         }
         if self.style != style {
             self.style = style;
@@ -1187,6 +2092,7 @@ impl TextInput {
         if self.value != value {
             self.value = value;
             self.cursor = self.cursor.min(self.value.len());
+            self.anchor = self.anchor.min(self.value.len());
             self.align_cursor();
             cx.notify();
         }
@@ -1196,97 +2102,303 @@ impl TextInput {
         while self.cursor > 0 && !self.value.is_char_boundary(self.cursor) {
             self.cursor -= 1;
         }
+        while self.anchor > 0 && !self.value.is_char_boundary(self.anchor) {
+            self.anchor -= 1;
+        }
+        self.cursor = self.cursor.min(self.value.len());
+        self.anchor = self.anchor.min(self.value.len());
     }
 
-    fn edit(&mut self, value: String, cx: &mut Context<Self>) {
-        if self.value == value {
+    fn selection(&self) -> Option<(usize, usize)> {
+        if self.cursor == self.anchor {
+            None
+        } else {
+            Some((self.cursor.min(self.anchor), self.cursor.max(self.anchor)))
+        }
+    }
+
+    fn record(&mut self) {
+        self.undo
+            .push((self.value.clone(), self.cursor, self.anchor));
+        if self.undo.len() > 100 {
+            self.undo.remove(0);
+        }
+        self.redo.clear();
+    }
+
+    fn set_cursor(&mut self, position: usize, extend: bool) {
+        self.cursor = position.min(self.value.len());
+        self.align_cursor();
+        if !extend {
+            self.anchor = self.cursor;
+        }
+    }
+
+    fn line_start(&self, position: usize) -> usize {
+        self.value[..position]
+            .rfind('\n')
+            .map(|index| index + 1)
+            .unwrap_or(0)
+    }
+
+    fn line_end(&self, position: usize) -> usize {
+        self.value[position..]
+            .find('\n')
+            .map(|index| position + index)
+            .unwrap_or(self.value.len())
+    }
+
+    fn move_up(&mut self, extend: bool) {
+        let start = self.line_start(self.cursor);
+        if start == 0 {
+            self.set_cursor(0, extend);
             return;
         }
-        self.value = value;
-        self.cursor = self.cursor.min(self.value.len());
+        let column = self.cursor - start;
+        let previous_start = self.line_start(start - 1);
+        let previous_end = self.line_end(previous_start);
+        self.set_cursor((previous_start + column).min(previous_end), extend);
+    }
+
+    fn move_down(&mut self, extend: bool) {
+        let end = self.line_end(self.cursor);
+        if end >= self.value.len() {
+            self.set_cursor(self.value.len(), extend);
+            return;
+        }
+        let column = self.cursor - self.line_start(self.cursor);
+        let next_start = end + 1;
+        let next_end = self.line_end(next_start);
+        self.set_cursor((next_start + column).min(next_end), extend);
+    }
+
+    fn after_edit(&mut self, cx: &mut Context<Self>) {
         self.align_cursor();
-        dispatch_event(&self.id, "change", json!({ "value": self.value }));
+        let selected = match self.selection() {
+            Some((start, end)) => self.value[start..end].to_owned(),
+            None => String::new(),
+        };
+        let lines = self.value.matches('\n').count() + 1;
+        dispatch_event(
+            self.window_id,
+            &self.id,
+            "change",
+            json!({
+                "value": self.value,
+                "cursor": self.cursor,
+                "anchor": self.anchor,
+                "selected": selected,
+                "lines": lines,
+            }),
+        );
         cx.notify();
-        request_root_notify(cx);
+        request_root_notify(cx, self.window_id);
     }
 
     fn insert(&mut self, text: &str, cx: &mut Context<Self>) {
+        let text = if self.multiline {
+            text.to_owned()
+        } else {
+            text.replace(['\n', '\r'], " ")
+        };
+        if text.is_empty() {
+            return;
+        }
+        self.record();
+        let (start, end) = self.selection().unwrap_or((self.cursor, self.cursor));
         let mut value = self.value.clone();
-        value.insert_str(self.cursor, text);
-        self.cursor += text.len();
-        self.edit(value, cx);
+        value.replace_range(start..end, &text);
+        self.value = value;
+        self.cursor = start + text.len();
+        self.anchor = self.cursor;
+        self.after_edit(cx);
     }
 
     fn backspace(&mut self, cx: &mut Context<Self>) {
+        if let Some((start, end)) = self.selection() {
+            self.record();
+            let mut value = self.value.clone();
+            value.replace_range(start..end, "");
+            self.value = value;
+            self.cursor = start;
+            self.anchor = start;
+            self.after_edit(cx);
+            return;
+        }
         if self.cursor == 0 {
             return;
         }
+        self.record();
         let mut value = self.value.clone();
-        let prev = value[..self.cursor]
+        let previous = value[..self.cursor]
             .char_indices()
             .next_back()
-            .map(|(i, _)| i)
+            .map(|(index, _)| index)
             .unwrap_or(0);
-        value.replace_range(prev..self.cursor, "");
-        self.cursor = prev;
-        self.edit(value, cx);
+        value.replace_range(previous..self.cursor, "");
+        self.value = value;
+        self.cursor = previous;
+        self.anchor = previous;
+        self.after_edit(cx);
     }
 
     fn delete(&mut self, cx: &mut Context<Self>) {
+        if let Some((start, end)) = self.selection() {
+            self.record();
+            let mut value = self.value.clone();
+            value.replace_range(start..end, "");
+            self.value = value;
+            self.cursor = start;
+            self.anchor = start;
+            self.after_edit(cx);
+            return;
+        }
         if self.cursor >= self.value.len() {
             return;
         }
+        self.record();
         let mut value = self.value.clone();
         let next = value[self.cursor..]
             .char_indices()
             .nth(1)
-            .map(|(i, _)| self.cursor + i)
+            .map(|(index, _)| self.cursor + index)
             .unwrap_or(value.len());
         value.replace_range(self.cursor..next, "");
-        self.edit(value, cx);
+        self.value = value;
+        self.after_edit(cx);
     }
 
-    fn move_left(&mut self) {
+    fn move_left(&mut self, extend: bool) {
+        if let Some((start, _)) = self.selection() {
+            if !extend {
+                self.set_cursor(start, false);
+                return;
+            }
+        }
         if self.cursor == 0 {
             return;
         }
-        self.cursor = self.value[..self.cursor]
+        let previous = self.value[..self.cursor]
             .char_indices()
             .next_back()
-            .map(|(i, _)| i)
+            .map(|(index, _)| index)
             .unwrap_or(0);
+        self.set_cursor(previous, extend);
     }
 
-    fn move_right(&mut self) {
+    fn move_right(&mut self, extend: bool) {
+        if let Some((_, end)) = self.selection() {
+            if !extend {
+                self.set_cursor(end, false);
+                return;
+            }
+        }
         if self.cursor >= self.value.len() {
             return;
         }
-        self.cursor = self.value[self.cursor..]
+        let next = self.value[self.cursor..]
             .char_indices()
             .nth(1)
-            .map(|(i, _)| self.cursor + i)
+            .map(|(index, _)| self.cursor + index)
             .unwrap_or(self.value.len());
+        self.set_cursor(next, extend);
+    }
+
+    fn undo_edit(&mut self, cx: &mut Context<Self>) {
+        if let Some((value, cursor, anchor)) = self.undo.pop() {
+            self.redo
+                .push((self.value.clone(), self.cursor, self.anchor));
+            self.value = value;
+            self.cursor = cursor;
+            self.anchor = anchor;
+            self.after_edit(cx);
+        }
+    }
+
+    fn redo_edit(&mut self, cx: &mut Context<Self>) {
+        if let Some((value, cursor, anchor)) = self.redo.pop() {
+            self.undo
+                .push((self.value.clone(), self.cursor, self.anchor));
+            self.value = value;
+            self.cursor = cursor;
+            self.anchor = anchor;
+            self.after_edit(cx);
+        }
+    }
+
+    fn selected_text(&self) -> Option<String> {
+        self.selection()
+            .map(|(start, end)| self.value[start..end].to_owned())
     }
 
     fn key(&mut self, event: &KeyDownEvent, _window: &mut Window, cx: &mut Context<Self>) {
         let modifiers = event.keystroke.modifiers;
         let command = modifiers.platform || modifiers.control;
+        let extend = modifiers.shift;
         match event.keystroke.key.as_str() {
             "backspace" => self.backspace(cx),
             "delete" => self.delete(cx),
-            "left" => self.move_left(),
-            "right" => self.move_right(),
-            "home" => self.cursor = 0,
-            "end" => self.cursor = self.value.len(),
+            "left" => self.move_left(extend),
+            "right" => self.move_right(extend),
+            "up" => self.move_up(extend),
+            "down" => self.move_down(extend),
+            "home" => {
+                let position = if command {
+                    0
+                } else {
+                    self.line_start(self.cursor)
+                };
+                self.set_cursor(position, extend);
+            }
+            "end" => {
+                let position = if command {
+                    self.value.len()
+                } else {
+                    self.line_end(self.cursor)
+                };
+                self.set_cursor(position, extend);
+            }
+            "pageup" => {
+                for _ in 0..10 {
+                    self.move_up(extend);
+                }
+            }
+            "pagedown" => {
+                for _ in 0..10 {
+                    self.move_down(extend);
+                }
+            }
             "enter" | "return" => {
-                dispatch_event(&self.id, "submit", json!({ "value": self.value }));
-                request_root_notify(cx);
+                if self.multiline && !command {
+                    self.insert("\n", cx);
+                } else {
+                    dispatch_event(
+                        self.window_id,
+                        &self.id,
+                        "submit",
+                        json!({ "value": self.value }),
+                    );
+                    request_root_notify(cx, self.window_id);
+                }
             }
             "a" if command => {
-                cx.notify();
+                self.anchor = 0;
+                self.cursor = self.value.len();
             }
             "c" if command => {
-                cx.write_to_clipboard(ClipboardItem::new_string(self.value.clone()));
+                let text = self
+                    .selected_text()
+                    .unwrap_or_else(|| self.value.clone());
+                cx.write_to_clipboard(ClipboardItem::new_string(text));
+            }
+            "x" if command => {
+                let text = self
+                    .selected_text()
+                    .unwrap_or_else(|| self.value.clone());
+                cx.write_to_clipboard(ClipboardItem::new_string(text));
+                if self.selection().is_some() {
+                    self.backspace(cx);
+                }
             }
             "v" if command => {
                 if let Some(item) = cx.read_from_clipboard() {
@@ -1295,10 +2407,20 @@ impl TextInput {
                     }
                 }
             }
+            "z" if command => {
+                if modifiers.shift {
+                    self.redo_edit(cx);
+                } else {
+                    self.undo_edit(cx);
+                }
+            }
+            "y" if command => self.redo_edit(cx),
             _ => {
                 if !command {
                     if let Some(ch) = event.keystroke.key_char.as_ref() {
-                        self.insert(ch, cx);
+                        if !ch.chars().any(|c| c.is_control() && c != '\n') {
+                            self.insert(ch, cx);
+                        }
                     }
                 }
             }
@@ -1321,7 +2443,8 @@ impl Render for TextInput {
         } else {
             rgb(0xededed)
         };
-        let shown = if focused {
+        let selection = self.selection();
+        let shown = if focused && selection.is_none() {
             let mut out = String::new();
             for (index, ch) in self.value.char_indices() {
                 if index == self.cursor.min(self.value.len()) {
@@ -1337,13 +2460,12 @@ impl Render for TextInput {
             text
         };
         let mut el: Stateful<gpui::Div> = div()
-            .id(ElementId::Name(self.id.clone().into()))
-            .flex_row()
-            .items_center()
+            .id(ElementId::Name(format!("{}|{}", self.window_id, self.id).into()))
             .track_focus(&self.focus)
             .on_mouse_down(MouseButton::Left, cx.listener(|this, _, window, cx| {
                 window.focus(&this.focus);
                 this.cursor = this.value.len();
+                this.anchor = this.cursor;
                 cx.notify();
             }))
             .on_key_down(cx.listener(|this, event, window, cx| {
@@ -1351,14 +2473,38 @@ impl Render for TextInput {
             }))
             .text_size(px(13.0))
             .line_height(px(18.0))
-            .text_color(color)
-            .whitespace_nowrap();
+            .text_color(color);
+        if self.multiline {
+            el = el
+                .flex_col()
+                .items_start()
+                .w_full()
+                .min_h(px(72.0))
+                .whitespace_normal();
+        } else {
+            el = el
+                .flex_row()
+                .items_center()
+                .whitespace_nowrap();
+        }
         el = apply_style(el, &self.style, false);
-        el.child(SharedString::from(shown))
+        match selection {
+            Some((start, end)) if focused => {
+                let highlight = HighlightStyle {
+                    background_color: Some(rgba(0x7c9cff66).into()),
+                    ..Default::default()
+                };
+                el.child(
+                    StyledText::new(shown).with_highlights(vec![(start..end, highlight)]),
+                )
+            }
+            _ => el.child(SharedString::from(shown)),
+        }
     }
 }
 
 struct Root {
+    window_id: u64,
     focus: FocusHandle,
     focused: bool,
     inputs: HashMap<String, Entity<TextInput>>,
@@ -1368,9 +2514,30 @@ struct Root {
     close_registered: bool,
 }
 
+impl Root {
+    fn new(window_id: u64, cx: &mut Context<Self>) -> Self {
+        Self {
+            window_id,
+            focus: cx.focus_handle(),
+            focused: false,
+            inputs: HashMap::new(),
+            last_focused: String::new(),
+            last_bounds: None,
+            last_active: true,
+            close_registered: false,
+        }
+    }
+}
+
 impl Render for Root {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        ROOT.with(|root| root.set(Some(cx.entity_id().as_u64())));
+        let window_id = self.window_id;
+        let _guard = WindowCtx::enter(window_id);
+        ROOTS.with(|roots| {
+            roots
+                .borrow_mut()
+                .insert(window_id, cx.entity_id().as_u64());
+        });
         if !self.focused {
             self.focused = true;
             window.focus(&self.focus);
@@ -1378,15 +2545,16 @@ impl Render for Root {
         if !self.close_registered {
             self.close_registered = true;
             window.on_window_should_close(cx, move |_window, _cx| {
-                dispatch_event("", "close", json!({}));
+                let _guard = WindowCtx::enter(window_id);
+                dispatch_event(window_id, "", "close", json!({}));
                 true
             });
         }
-        let json_text = call_view();
+        let json_text = call_view(window_id);
         let tree: Value = serde_json::from_str(&json_text).unwrap_or_else(|_| json!({}));
-        sync_inputs(&tree, &mut self.inputs, cx);
+        sync_inputs(window_id, &tree, &mut self.inputs, cx);
         let mut element: Stateful<gpui::Div> = div()
-            .id(ElementId::Name("root".into()))
+            .id(ElementId::Name(format!("{}|root", window_id).into()))
             .size_full()
             .text_size(px(16.0))
             .text_color(rgb(0xededed))
@@ -1402,18 +2570,27 @@ impl Render for Root {
                     let text = child.get("value").and_then(|v| v.as_str()).unwrap_or("");
                     element = element.child(SharedString::from(text.to_owned()));
                 } else {
-                    element = element.child(build_node(child, &self.inputs, window, cx, &mut focused_now));
+                    element = element.child(build_node(
+                        child,
+                        window_id,
+                        &self.inputs,
+                        window,
+                        cx,
+                        &mut focused_now,
+                    ));
                 }
                 collect_focus_ids(child, &mut seen_focus);
             }
         }
         FOCUS.with(|map| {
-            map.borrow_mut().retain(|key, _| seen_focus.contains(key));
+            map.borrow_mut()
+                .retain(|(id, key), _| *id != window_id || seen_focus.contains(key));
         });
         let focus = self.focus.clone();
         element = element
             .track_focus(&focus)
             .on_key_down(move |event, window, cx| {
+                let _guard = WindowCtx::enter(window_id);
                 if event.keystroke.key == "tab" && !event.keystroke.modifiers.platform {
                     if event.keystroke.modifiers.shift {
                         window.focus_prev();
@@ -1422,6 +2599,7 @@ impl Render for Root {
                     }
                 }
                 dispatch_event(
+                    window_id,
                     "0",
                     "keyDown",
                     json!({
@@ -1431,11 +2609,13 @@ impl Render for Root {
                         "modifiers": modifier_json(&event.keystroke.modifiers),
                     }),
                 );
-                drain_actions(window, cx);
-                request_root_notify(cx);
+                drain_actions(window_id, window, cx);
+                request_root_notify(cx, window_id);
             })
             .on_key_up(move |event, window, cx| {
+                let _guard = WindowCtx::enter(window_id);
                 dispatch_event(
+                    window_id,
                     "0",
                     "keyUp",
                     json!({
@@ -1444,22 +2624,25 @@ impl Render for Root {
                         "modifiers": modifier_json(&event.keystroke.modifiers),
                     }),
                 );
-                drain_actions(window, cx);
-                request_root_notify(cx);
+                drain_actions(window_id, window, cx);
+                request_root_notify(cx, window_id);
             });
-        drain_actions(window, cx);
+        drain_actions(window_id, window, cx);
 
         //
         // Report focus changes with a `focus`/`blur` event on the node id.
         let focused_id = focused_now.unwrap_or_default();
         if focused_id != self.last_focused {
             let previous = std::mem::replace(&mut self.last_focused, focused_id.clone());
-            FOCUSED_ID.with(|id| *id.borrow_mut() = focused_id.clone());
+            FOCUSED_ID.with(|map| {
+                map.borrow_mut().insert(window_id, focused_id.clone());
+            });
             if !previous.is_empty() {
-                dispatch_event(&previous, "blur", json!({}));
+                dispatch_event(window_id, &previous, "blur", json!({}));
             }
             if !focused_id.is_empty() {
                 dispatch_event(
+                    window_id,
                     &focused_id,
                     "focus",
                     json!({ "focusedId": focused_id, "key": "", "keyChar": "" }),
@@ -1469,11 +2652,29 @@ impl Render for Root {
         }
 
         //
-        // Report window bounds and activation changes.
+        // Report window bounds and activation changes, and record state the
+        // geometry accessors return.
         let bounds = window.bounds();
+        let first_bounds = WINDOW_STATE.with(|states| {
+            states
+                .borrow()
+                .get(&window_id)
+                .map(|state| state.bounds.is_none())
+                .unwrap_or(true)
+        });
+        WINDOW_STATE.with(|states| {
+            if let Some(state) = states.borrow_mut().get_mut(&window_id) {
+                state.bounds = Some(bounds);
+                state.active = window.is_window_active();
+                state.fullscreen = window.is_fullscreen();
+                state.maximized = window.is_maximized();
+                state.scale = window.scale_factor();
+            }
+        });
         if let Some(previous) = self.last_bounds {
             if previous.size != bounds.size {
                 dispatch_event(
+                    window_id,
                     "",
                     "resize",
                     json!({
@@ -1484,6 +2685,7 @@ impl Render for Root {
             }
             if previous.origin != bounds.origin {
                 dispatch_event(
+                    window_id,
                     "",
                     "moved",
                     json!({
@@ -1497,10 +2699,13 @@ impl Render for Root {
             }
         }
         self.last_bounds = Some(bounds);
+        if first_bounds {
+            cx.notify();
+        }
         let active = window.is_window_active();
         if active != self.last_active {
             self.last_active = active;
-            dispatch_event("", if active { "focus" } else { "blur" }, json!({}));
+            dispatch_event(window_id, "", if active { "focus" } else { "blur" }, json!({}));
             cx.notify();
         }
         element
@@ -1523,11 +2728,14 @@ fn collect_focus_ids(node: &Value, seen: &mut HashSet<String>) {
 }
 
 fn sync_inputs(
+    window_id: u64,
     node: &Value,
     inputs: &mut HashMap<String, Entity<TextInput>>,
     cx: &mut Context<Root>,
 ) {
-    if node.get("kind").and_then(|v| v.as_str()) == Some("input") {
+    let node_kind = node.get("kind").and_then(|v| v.as_str());
+    if node_kind == Some("input") || node_kind == Some("editor") {
+        let multiline = node_kind == Some("editor");
         let id = node.get("id").and_then(|v| v.as_str()).unwrap_or("").to_owned();
         let value = node.get("value").and_then(|v| v.as_str()).unwrap_or("").to_owned();
         let placeholder = node
@@ -1539,19 +2747,27 @@ fn sync_inputs(
         let entity = inputs.entry(id.clone()).or_insert_with(|| {
             cx.new(|cx| {
                 TextInput::new(
+                    window_id,
                     id.clone(),
                     value.clone(),
                     placeholder.clone(),
                     style.clone(),
+                    multiline,
                     cx,
                 )
             })
         });
-        entity.update(cx, |input, cx| input.sync(value, placeholder, style, cx));
+        entity.update(cx, |input, cx| {
+            input.sync(value, placeholder, style, multiline, cx)
+        });
+        EDITORS.with(|map| {
+            map.borrow_mut()
+                .insert((window_id, id.clone()), entity.clone());
+        });
     }
     if let Some(children) = node.get("children").and_then(|v| v.as_array()) {
         for child in children {
-            sync_inputs(child, inputs, cx);
+            sync_inputs(window_id, child, inputs, cx);
         }
     }
 }
@@ -1561,7 +2777,18 @@ actions!(
     [
         Menu0, Menu1, Menu2, Menu3, Menu4, Menu5, Menu6, Menu7, Menu8, Menu9, Menu10, Menu11,
         Menu12, Menu13, Menu14, Menu15, Menu16, Menu17, Menu18, Menu19, Menu20, Menu21, Menu22,
-        Menu23, Menu24, Menu25, Menu26, Menu27, Menu28, Menu29, Menu30, Menu31
+        Menu23, Menu24, Menu25, Menu26, Menu27, Menu28, Menu29, Menu30, Menu31,
+        KeyAction0, KeyAction1, KeyAction2, KeyAction3, KeyAction4, KeyAction5, KeyAction6,
+        KeyAction7, KeyAction8, KeyAction9, KeyAction10, KeyAction11, KeyAction12,
+        KeyAction13, KeyAction14, KeyAction15, KeyAction16, KeyAction17, KeyAction18,
+        KeyAction19, KeyAction20, KeyAction21, KeyAction22, KeyAction23, KeyAction24,
+        KeyAction25, KeyAction26, KeyAction27, KeyAction28, KeyAction29, KeyAction30,
+        KeyAction31, KeyAction32, KeyAction33, KeyAction34, KeyAction35, KeyAction36,
+        KeyAction37, KeyAction38, KeyAction39, KeyAction40, KeyAction41, KeyAction42,
+        KeyAction43, KeyAction44, KeyAction45, KeyAction46, KeyAction47, KeyAction48,
+        KeyAction49, KeyAction50, KeyAction51, KeyAction52, KeyAction53, KeyAction54,
+        KeyAction55, KeyAction56, KeyAction57, KeyAction58, KeyAction59, KeyAction60,
+        KeyAction61, KeyAction62, KeyAction63
     ]
 );
 
@@ -1602,7 +2829,177 @@ fn menu_action(index: usize) -> Box<dyn GpuiAction> {
     }
 }
 
-fn menu_from_json(value: &Value) -> Menu {
+#[allow(dead_code)]
+fn key_action(index: usize) -> Box<dyn GpuiAction> {
+    match index {
+        0 => Box::new(KeyAction0),
+        1 => Box::new(KeyAction1),
+        2 => Box::new(KeyAction2),
+        3 => Box::new(KeyAction3),
+        4 => Box::new(KeyAction4),
+        5 => Box::new(KeyAction5),
+        6 => Box::new(KeyAction6),
+        7 => Box::new(KeyAction7),
+        8 => Box::new(KeyAction8),
+        9 => Box::new(KeyAction9),
+        10 => Box::new(KeyAction10),
+        11 => Box::new(KeyAction11),
+        12 => Box::new(KeyAction12),
+        13 => Box::new(KeyAction13),
+        14 => Box::new(KeyAction14),
+        15 => Box::new(KeyAction15),
+        16 => Box::new(KeyAction16),
+        17 => Box::new(KeyAction17),
+        18 => Box::new(KeyAction18),
+        19 => Box::new(KeyAction19),
+        20 => Box::new(KeyAction20),
+        21 => Box::new(KeyAction21),
+        22 => Box::new(KeyAction22),
+        23 => Box::new(KeyAction23),
+        24 => Box::new(KeyAction24),
+        25 => Box::new(KeyAction25),
+        26 => Box::new(KeyAction26),
+        27 => Box::new(KeyAction27),
+        28 => Box::new(KeyAction28),
+        29 => Box::new(KeyAction29),
+        30 => Box::new(KeyAction30),
+        31 => Box::new(KeyAction31),
+        32 => Box::new(KeyAction32),
+        33 => Box::new(KeyAction33),
+        34 => Box::new(KeyAction34),
+        35 => Box::new(KeyAction35),
+        36 => Box::new(KeyAction36),
+        37 => Box::new(KeyAction37),
+        38 => Box::new(KeyAction38),
+        39 => Box::new(KeyAction39),
+        40 => Box::new(KeyAction40),
+        41 => Box::new(KeyAction41),
+        42 => Box::new(KeyAction42),
+        43 => Box::new(KeyAction43),
+        44 => Box::new(KeyAction44),
+        45 => Box::new(KeyAction45),
+        46 => Box::new(KeyAction46),
+        47 => Box::new(KeyAction47),
+        48 => Box::new(KeyAction48),
+        49 => Box::new(KeyAction49),
+        50 => Box::new(KeyAction50),
+        51 => Box::new(KeyAction51),
+        52 => Box::new(KeyAction52),
+        53 => Box::new(KeyAction53),
+        54 => Box::new(KeyAction54),
+        55 => Box::new(KeyAction55),
+        56 => Box::new(KeyAction56),
+        57 => Box::new(KeyAction57),
+        58 => Box::new(KeyAction58),
+        59 => Box::new(KeyAction59),
+        60 => Box::new(KeyAction60),
+        61 => Box::new(KeyAction61),
+        62 => Box::new(KeyAction62),
+        _ => Box::new(KeyAction63),
+    }
+}
+
+thread_local! {
+    static KEY_NAMES: RefCell<HashMap<usize, String>> = RefCell::new(HashMap::new());
+}
+
+fn valid_stroke(stroke: &str) -> bool {
+    gpui::Keystroke::parse(stroke).is_ok()
+}
+
+/// Parses `cmd-s=save; cmd-o=open` into `(slot, name, stroke)` triples.
+fn parse_key_spec(spec: &str) -> Vec<(usize, String, String)> {
+    let mut result = Vec::new();
+    for entry in spec.split(';') {
+        let entry = entry.trim();
+        let Some((stroke, name)) = entry.split_once('=') else {
+            continue;
+        };
+        let stroke = stroke.trim();
+        let name = name.trim();
+        if stroke.is_empty() || name.is_empty() || !valid_stroke(stroke) {
+            continue;
+        }
+        let existing = KEY_NAMES.with(|names| {
+            names
+                .borrow()
+                .iter()
+                .find(|(_, value)| value.as_str() == name)
+                .map(|(slot, _)| *slot)
+        });
+        let slot = match existing {
+            Some(slot) => slot,
+            None => {
+                let used = KEY_NAMES.with(|names| names.borrow().keys().copied().max());
+                let next = used.map(|slot| slot + 1).unwrap_or(0);
+                if next >= 64 {
+                    continue;
+                }
+                next
+            }
+        };
+        KEY_NAMES.with(|names| {
+            names.borrow_mut().insert(slot, name.to_owned());
+        });
+        result.push((slot, name.to_owned(), stroke.to_owned()));
+    }
+    result
+}
+macro_rules! menu_action_binding {
+    ($slot:expr, $stroke:expr; $($ty:ident => $index:expr),* $(,)?) => {
+        match $slot {
+            $($index => Some(KeyBinding::new($stroke, $ty, None)),)*
+            _ => None,
+        }
+    };
+}
+
+/// A key binding for a menu item slot. Menu slots are 0..32.
+fn menu_binding(slot: usize, stroke: &str) -> Option<KeyBinding> {
+    menu_action_binding!(
+        slot, stroke;
+        Menu0 => 0, Menu1 => 1, Menu2 => 2, Menu3 => 3, Menu4 => 4, Menu5 => 5,
+        Menu6 => 6, Menu7 => 7, Menu8 => 8, Menu9 => 9, Menu10 => 10, Menu11 => 11,
+        Menu12 => 12, Menu13 => 13, Menu14 => 14, Menu15 => 15, Menu16 => 16,
+        Menu17 => 17, Menu18 => 18, Menu19 => 19, Menu20 => 20, Menu21 => 21,
+        Menu22 => 22, Menu23 => 23, Menu24 => 24, Menu25 => 25, Menu26 => 26,
+        Menu27 => 27, Menu28 => 28, Menu29 => 29, Menu30 => 30, Menu31 => 31
+    )
+}
+
+macro_rules! key_action_binding {
+    ($slot:expr, $stroke:expr; $($ty:ident => $index:expr),* $(,)?) => {
+        match $slot {
+            $($index => Some(KeyBinding::new($stroke, $ty, None)),)*
+            _ => None,
+        }
+    };
+}
+
+/// A key binding for a named app action slot. Slots are 0..64.
+fn key_binding(slot: usize, stroke: &str) -> Option<KeyBinding> {
+    key_action_binding!(
+        slot, stroke;
+        KeyAction0 => 0, KeyAction1 => 1, KeyAction2 => 2, KeyAction3 => 3,
+        KeyAction4 => 4, KeyAction5 => 5, KeyAction6 => 6, KeyAction7 => 7,
+        KeyAction8 => 8, KeyAction9 => 9, KeyAction10 => 10, KeyAction11 => 11,
+        KeyAction12 => 12, KeyAction13 => 13, KeyAction14 => 14, KeyAction15 => 15,
+        KeyAction16 => 16, KeyAction17 => 17, KeyAction18 => 18, KeyAction19 => 19,
+        KeyAction20 => 20, KeyAction21 => 21, KeyAction22 => 22, KeyAction23 => 23,
+        KeyAction24 => 24, KeyAction25 => 25, KeyAction26 => 26, KeyAction27 => 27,
+        KeyAction28 => 28, KeyAction29 => 29, KeyAction30 => 30, KeyAction31 => 31,
+        KeyAction32 => 32, KeyAction33 => 33, KeyAction34 => 34, KeyAction35 => 35,
+        KeyAction36 => 36, KeyAction37 => 37, KeyAction38 => 38, KeyAction39 => 39,
+        KeyAction40 => 40, KeyAction41 => 41, KeyAction42 => 42, KeyAction43 => 43,
+        KeyAction44 => 44, KeyAction45 => 45, KeyAction46 => 46, KeyAction47 => 47,
+        KeyAction48 => 48, KeyAction49 => 49, KeyAction50 => 50, KeyAction51 => 51,
+        KeyAction52 => 52, KeyAction53 => 53, KeyAction54 => 54, KeyAction55 => 55,
+        KeyAction56 => 56, KeyAction57 => 57, KeyAction58 => 58, KeyAction59 => 59,
+        KeyAction60 => 60, KeyAction61 => 61, KeyAction62 => 62, KeyAction63 => 63
+    )
+}
+
+fn menu_from_json(value: &Value, bindings: &mut Vec<KeyBinding>) -> Menu {
     let name = value
         .get("name")
         .and_then(|v| v.as_str())
@@ -1615,7 +3012,7 @@ fn menu_from_json(value: &Value) -> Menu {
                 Some("separator") => items.push(MenuItem::separator()),
                 Some("submenu") => {
                     if let Some(menu) = item.get("menu") {
-                        items.push(MenuItem::submenu(menu_from_json(menu)));
+                        items.push(MenuItem::submenu(menu_from_json(menu, bindings)));
                     }
                 }
                 Some("services") => {
@@ -1632,6 +3029,13 @@ fn menu_from_json(value: &Value) -> Menu {
                 _ => {
                     let label = item.get("label").and_then(|v| v.as_str()).unwrap_or("");
                     let index = item.get("id").and_then(|v| v.as_u64()).unwrap_or(0) as usize;
+                    if let Some(keys) = item.get("keys").and_then(|v| v.as_str()) {
+                        if valid_stroke(keys) {
+                            if let Some(binding) = menu_binding(index, keys) {
+                                bindings.push(binding);
+                            }
+                        }
+                    }
                     items.push(MenuItem::Action {
                         name: SharedString::from(label.to_owned()),
                         action: menu_action(index),
@@ -1651,106 +3055,288 @@ macro_rules! menu_listeners {
     ($cx:expr; $($ty:ident => $index:expr),* $(,)?) => {
         $(
             $cx.on_action(move |_: &$ty, cx: &mut App| {
-                dispatch_event("", "menu", json!({ "menuId": $index }));
-                request_root_notify(cx);
+                let window_id = active_window_id(cx);
+                let _guard = WindowCtx::enter(window_id);
+                dispatch_event(window_id, "", "menu", json!({ "menuId": $index }));
+                request_root_notify(cx, window_id);
             });
         )*
     };
 }
 
-fn drain_actions(window: &mut Window, cx: &mut App) {
+macro_rules! key_listeners {
+    ($cx:expr; $($ty:ident => $index:expr),* $(,)?) => {
+        $(
+            $cx.on_action(move |_: &$ty, cx: &mut App| {
+                let name = KEY_NAMES.with(|names| {
+                    names.borrow().get(&$index).cloned().unwrap_or_default()
+                });
+                if name.is_empty() {
+                    return;
+                }
+                let window_id = active_window_id(cx);
+                let _guard = WindowCtx::enter(window_id);
+                dispatch_event(
+                    window_id,
+                    "",
+                    "keyAction",
+                    json!({ "name": name }),
+                );
+                request_root_notify(cx, window_id);
+            });
+        )*
+    };
+}
+
+fn with_target<R>(
+    cx: &mut App,
+    target: u64,
+    current: u64,
+    window: &mut Window,
+    f: impl FnOnce(&mut Window, &mut App) -> R,
+) -> Option<R> {
+    if target == current {
+        Some(f(window, cx))
+    } else {
+        WINDOWS.with(|map| map.borrow().get(&target).copied()).and_then(|handle| {
+            handle.update(cx, |_view, w, cx| f(w, cx)).ok()
+        })
+    }
+}
+
+fn drain_actions(window_id: u64, window: &mut Window, cx: &mut App) {
     let actions = QUEUE.with(|queue| std::mem::take(&mut *queue.borrow_mut()));
     for action in actions {
         match action {
-            Action::SetTitle(title) => window.set_window_title(&title),
-            Action::Minimize => window.minimize_window(),
-            Action::Fullscreen => window.toggle_fullscreen(),
-            Action::Close => window.remove_window(),
+            Action::OpenWindow(value) => {
+                cx.defer(move |cx| {
+                    let _ = open_window_value(cx, &value);
+                });
+            }
+            Action::SetTitle(target, title) => {
+                let text = title.clone();
+                with_target(cx, target, window_id, window, |w, _cx| {
+                    w.set_window_title(&text);
+                });
+                WINDOW_STATE.with(|states| {
+                    if let Some(state) = states.borrow_mut().get_mut(&target) {
+                        state.title = title;
+                    }
+                });
+            }
+            Action::Minimize(target) => {
+                with_target(cx, target, window_id, window, |w, _cx| w.minimize_window());
+                WINDOW_STATE.with(|states| {
+                    if let Some(state) = states.borrow_mut().get_mut(&target) {
+                        state.minimized = true;
+                    }
+                });
+            }
+            Action::Fullscreen(target) => {
+                with_target(cx, target, window_id, window, |w, _cx| w.toggle_fullscreen());
+            }
+            Action::SetFullscreen(target, wanted) => {
+                with_target(cx, target, window_id, window, |w, _cx| {
+                    if w.is_fullscreen() != wanted {
+                        w.toggle_fullscreen();
+                    }
+                });
+            }
+            Action::SetMinimized(target, wanted) => {
+                with_target(cx, target, window_id, window, |w, _cx| {
+                    if wanted {
+                        w.minimize_window();
+                    } else {
+                        w.activate_window();
+                    }
+                });
+                WINDOW_STATE.with(|states| {
+                    if let Some(state) = states.borrow_mut().get_mut(&target) {
+                        state.minimized = wanted;
+                    }
+                });
+            }
+            Action::SetMaximized(target, wanted) => {
+                with_target(cx, target, window_id, window, |w, _cx| {
+                    if w.is_maximized() != wanted {
+                        w.zoom_window();
+                    }
+                });
+            }
+            Action::Resize(target, width, height) => {
+                with_target(cx, target, window_id, window, |w, _cx| {
+                    w.resize(size(px(width), px(height)));
+                });
+            }
+            Action::Close(target) => {
+                with_target(cx, target, window_id, window, |w, _cx| w.remove_window());
+            }
             Action::Quit => cx.quit(),
-            Action::After(ms, timer_id) => {
+            Action::After(target, ms, timer_id) => {
                 let id = timer_id;
                 let task = window.spawn(cx, async move |cx| {
                     Timer::after(Duration::from_millis(ms)).await;
-                    dispatch_event("", "timer", json!({ "timerId": id }));
-                    let _ = cx.update(|_window, cx| request_root_notify(cx));
+                    dispatch_event(target, "", "timer", json!({ "timerId": id }));
+                    let _ = cx.update(|_window, cx| request_root_notify(cx, target));
                 });
                 std::mem::forget(task);
             }
             Action::SetMenus(value) => {
                 if let Some(menus) = value.get("menus").and_then(|v| v.as_array()) {
-                    cx.set_menus(menus.iter().map(menu_from_json).collect());
+                    let mut bindings = Vec::new();
+                    let parsed: Vec<Menu> = menus
+                        .iter()
+                        .map(|menu| menu_from_json(menu, &mut bindings))
+                        .collect();
+                    if !bindings.is_empty() {
+                        cx.bind_keys(bindings);
+                    }
+                    cx.set_menus(parsed);
                 }
             }
-            Action::Prompt(value) => {
-                let level = match value.get("level").and_then(|v| v.as_str()) {
-                    Some("warning") => PromptLevel::Warning,
-                    Some("critical") => PromptLevel::Critical,
-                    _ => PromptLevel::Info,
+            Action::BindKeys(spec) => {
+                let mut bindings = Vec::new();
+                for (slot, _name, stroke) in parse_key_spec(&spec) {
+                    if let Some(binding) = key_binding(slot, &stroke) {
+                        bindings.push(binding);
+                    }
+                }
+                if !bindings.is_empty() {
+                    cx.bind_keys(bindings);
+                }
+            }
+            Action::Prompt(target, value) => {
+                enqueue_prompt(target, pending_prompt(&value));
+                with_target(cx, target, window_id, window, |w, cx| {
+                    show_next_prompt(target, w, cx);
+                });
+            }
+            Action::PromptForPaths(target, value) => {
+                let request_id = value
+                    .get("requestId")
+                    .and_then(|v| v.as_i64())
+                    .unwrap_or(0);
+                let options = PathPromptOptions {
+                    files: value
+                        .get("files")
+                        .and_then(|v| v.as_bool())
+                        .unwrap_or(true),
+                    directories: value
+                        .get("directories")
+                        .and_then(|v| v.as_bool())
+                        .unwrap_or(false),
+                    multiple: value
+                        .get("multiple")
+                        .and_then(|v| v.as_bool())
+                        .unwrap_or(false),
+                    prompt: value
+                        .get("prompt")
+                        .and_then(|v| v.as_str())
+                        .map(|s| SharedString::from(s.to_owned())),
                 };
-                let message = value
-                    .get("message")
+                with_target(cx, target, window_id, window, |w, cx| {
+                    let receiver = cx.prompt_for_paths(options);
+                    let task = w.spawn(cx, async move |cx| {
+                        let paths: Option<Vec<String>> = match receiver.await {
+                            Ok(Ok(Some(paths))) => Some(
+                                paths
+                                    .into_iter()
+                                    .map(|path| path.to_string_lossy().into_owned())
+                                    .collect(),
+                            ),
+                            _ => None,
+                        };
+                        let (kind, detail) = path_prompt_json(target, request_id, paths);
+                        let _ = cx.update(|_window, cx| {
+                            dispatch_event(target, "", &kind, detail);
+                            request_root_notify(cx, target);
+                        });
+                    });
+                    std::mem::forget(task);
+                });
+            }
+            Action::PromptForNewPath(target, value) => {
+                let request_id = value
+                    .get("requestId")
+                    .and_then(|v| v.as_i64())
+                    .unwrap_or(0);
+                let directory = value
+                    .get("directory")
                     .and_then(|v| v.as_str())
-                    .unwrap_or("")
-                    .to_owned();
-                let detail = value
-                    .get("detail")
+                    .filter(|s| !s.is_empty())
+                    .map(std::path::PathBuf::from)
+                    .or_else(|| std::env::current_dir().ok())
+                    .unwrap_or_else(|| std::path::PathBuf::from("."));
+                let suggested = value
+                    .get("suggestedName")
                     .and_then(|v| v.as_str())
                     .map(|s| s.to_owned());
-                let prompt_id = value.get("promptId").and_then(|v| v.as_i64()).unwrap_or(0);
-                let labels: Vec<String> = value
-                    .get("buttons")
-                    .and_then(|v| v.as_array())
-                    .map(|list| {
-                        list.iter()
-                            .filter_map(|v| v.as_str().map(|s| s.to_owned()))
-                            .collect()
-                    })
-                    .unwrap_or_else(|| vec!["OK".to_owned()]);
-                let buttons: Vec<PromptButton> = labels
-                    .iter()
-                    .map(|l| PromptButton::new(SharedString::from(l.clone())))
-                    .collect();
-                let receiver = window.prompt(
-                    level,
-                    &message,
-                    detail.as_deref(),
-                    &buttons,
-                    cx,
-                );
-                let task = window.spawn(cx, async move |cx| {
-                    let answer = receiver.await.unwrap_or(usize::MAX);
-                    let _ = cx.update(|_window, cx| {
-                        dispatch_event(
-                            "",
-                            "prompt",
-                            json!({ "promptId": prompt_id, "answer": answer }),
-                        );
-                        request_root_notify(cx);
+                with_target(cx, target, window_id, window, |w, cx| {
+                    let receiver =
+                        cx.prompt_for_new_path(&directory, suggested.as_deref());
+                    let task = w.spawn(cx, async move |cx| {
+                        let result = receiver.await.ok().and_then(|r| r.ok());
+                        let (path, cancelled) = match result {
+                            Some(Some(path)) => {
+                                (Some(path.to_string_lossy().into_owned()), false)
+                            }
+                            _ => (None, true),
+                        };
+                        let _ = cx.update(|_window, cx| {
+                            dispatch_event(
+                                target,
+                                "",
+                                "newPath",
+                                json!({
+                                    "requestId": request_id,
+                                    "path": path.clone().unwrap_or_default(),
+                                    "cancelled": cancelled,
+                                }),
+                            );
+                            request_root_notify(cx, target);
+                        });
                     });
+                    std::mem::forget(task);
                 });
-                std::mem::forget(task);
             }
-            Action::Focus(id) => {
-                let handle = FOCUS.with(|map| map.borrow().get(&id).cloned());
+            Action::Focus(target, id) => {
+                let handle = FOCUS.with(|map| map.borrow().get(&(target, id)).cloned());
                 if let Some(handle) = handle {
-                    window.focus(&handle);
+                    with_target(cx, target, window_id, window, |w, _cx| w.focus(&handle));
                 }
             }
-            Action::FocusNext => window.focus_next(),
-            Action::FocusPrevious => window.focus_prev(),
-            Action::Blur => window.blur(),
-            Action::ScrollTo(id, x, y) => {
-                if let Some(handle) = SCROLL.with(|map| map.borrow().get(&id).cloned()) {
+            Action::FocusNext(target) => {
+                with_target(cx, target, window_id, window, |w, _cx| w.focus_next());
+            }
+            Action::FocusPrevious(target) => {
+                with_target(cx, target, window_id, window, |w, _cx| w.focus_prev());
+            }
+            Action::Blur(target) => {
+                with_target(cx, target, window_id, window, |w, _cx| w.blur());
+            }
+            Action::ScrollTo(target, id, x, y) => {
+                let handle = SCROLL.with(|map| map.borrow().get(&(target, id.clone())).cloned());
+                if let Some(handle) = handle {
                     let max = handle.max_offset();
                     let x = x.clamp(0.0, f32::from(max.width).max(0.0));
                     let y = y.clamp(0.0, f32::from(max.height).max(0.0));
                     handle.set_offset(point(px(-x), px(-y)));
-                    window.on_next_frame(|_window, cx| request_root_notify(cx));
+                    with_target(cx, target, window_id, window, |w, _cx| {
+                        let target = target;
+                        w.on_next_frame(move |_window, cx| request_root_notify(cx, target));
+                    });
                 }
             }
-            Action::ListScrollTo(id, index) => {
-                if let Some(handle) = LIST_SCROLL.with(|map| map.borrow().get(&id).cloned()) {
-                    let count = LIST_COUNT.with(|map| map.borrow().get(&id).copied().unwrap_or(0));
+            Action::ListScrollTo(target, id, index) => {
+                let handle =
+                    LIST_SCROLL.with(|map| map.borrow().get(&(target, id.clone())).cloned());
+                if let Some(handle) = handle {
+                    let count = LIST_COUNT.with(|map| {
+                        map.borrow()
+                            .get(&(target, id.clone()))
+                            .copied()
+                            .unwrap_or(0)
+                    });
                     let state = handle.0.borrow();
                     let row_height = list_row_height(&state, count);
                     let max_y = f32::from(state.base_handle.max_offset().height).max(0.0);
@@ -1758,8 +3344,189 @@ fn drain_actions(window: &mut Window, cx: &mut App) {
                     state.base_handle.set_offset(point(px(0.0), px(-y)));
                 }
             }
+            Action::EditorUndo(target, id) => {
+                let entity = EDITORS.with(|map| map.borrow().get(&(target, id)).cloned());
+                if let Some(entity) = entity {
+                    entity.update(cx, |input, cx| input.undo_edit(cx));
+                }
+            }
+            Action::EditorRedo(target, id) => {
+                let entity = EDITORS.with(|map| map.borrow().get(&(target, id)).cloned());
+                if let Some(entity) = entity {
+                    entity.update(cx, |input, cx| input.redo_edit(cx));
+                }
+            }
+            Action::Tick(target, id, ms, generation) => {
+                let key = (target, id);
+                TICK_GEN.with(|map| {
+                    map.borrow_mut().insert(key, generation);
+                });
+                let task = window.spawn(cx, async move |cx| {
+                    loop {
+                        Timer::after(Duration::from_millis(ms.max(1.0) as u64)).await;
+                        let current =
+                            TICK_GEN.with(|map| map.borrow().get(&key).copied());
+                        if current != Some(generation) {
+                            break;
+                        }
+                        dispatch_event(
+                            target,
+                            "",
+                            "timer",
+                            json!({ "timerId": id, "timerKind": "tick" }),
+                        );
+                        let _ = cx.update(|_window, cx| request_root_notify(cx, target));
+                    }
+                });
+                std::mem::forget(task);
+            }
+            Action::TickStop(target, id) => {
+                TICK_GEN.with(|map| {
+                    map.borrow_mut().remove(&(target, id));
+                });
+            }
+            Action::Delay(target, id, ms, generation) => {
+                let key = (target, id);
+                DELAY_GEN.with(|map| {
+                    map.borrow_mut().insert(key, generation);
+                });
+                let task = window.spawn(cx, async move |cx| {
+                    Timer::after(Duration::from_millis(ms.max(1.0) as u64)).await;
+                    let current = DELAY_GEN.with(|map| map.borrow().get(&key).copied());
+                    if current != Some(generation) {
+                        return;
+                    }
+                    DELAY_GEN.with(|map| {
+                        map.borrow_mut().remove(&key);
+                    });
+                    let _ = cx.update(|_window, cx| {
+                        dispatch_event(
+                            target,
+                            "",
+                            "timer",
+                            json!({ "timerId": id, "timerKind": "delay" }),
+                        );
+                        request_root_notify(cx, target);
+                    });
+                });
+                std::mem::forget(task);
+            }
+            Action::DelayCancel(target, id) => {
+                DELAY_GEN.with(|map| {
+                    map.borrow_mut().remove(&(target, id));
+                });
+            }
+            Action::AnimationStart(target, id, duration_ms, easing_name, generation) => {
+                let clock = Rc::new(RefCell::new(AnimClock {
+                    start: Instant::now(),
+                    duration_ms: duration_ms.max(1.0),
+                    easing: easing_name,
+                    paused: false,
+                    elapsed_at_pause: 0.0,
+                    phase: 0.0,
+                    state: "running".to_owned(),
+                    generation,
+                    running: true,
+                }));
+                ANIM_CLOCKS.with(|map| {
+                    map.borrow_mut().insert((target, id), clock.clone());
+                });
+                let task = window.spawn(cx, async move |cx| {
+                    loop {
+                        Timer::after(Duration::from_millis(16)).await;
+                        let current =
+                            ANIM_CLOCKS.with(|map| map.borrow().get(&(target, id)).cloned());
+                        let Some(current) = current else {
+                            break;
+                        };
+                        let mut finished = false;
+                        {
+                            let mut state = current.borrow_mut();
+                            if state.generation != generation || !state.running {
+                                break;
+                            }
+                            if !state.paused {
+                                let elapsed =
+                                    state.start.elapsed().as_secs_f32() * 1000.0;
+                                state.phase =
+                                    (elapsed / state.duration_ms).clamp(0.0, 1.0);
+                                if state.phase >= 1.0 {
+                                    state.state = "done".to_owned();
+                                    state.running = false;
+                                    finished = true;
+                                }
+                            }
+                        }
+                        let _ =
+                            cx.update(|_window, cx| request_root_notify(cx, target));
+                        if finished {
+                            dispatch_event(
+                                target,
+                                "",
+                                "timer",
+                                json!({ "timerId": id, "timerKind": "animation" }),
+                            );
+                            break;
+                        }
+                    }
+                });
+                std::mem::forget(task);
+            }
+            Action::AnimationPause(target, id) => {
+                let clock =
+                    ANIM_CLOCKS.with(|map| map.borrow().get(&(target, id)).cloned());
+                if let Some(clock) = clock {
+                    let mut state = clock.borrow_mut();
+                    if state.running && !state.paused {
+                        state.elapsed_at_pause =
+                            state.start.elapsed().as_secs_f32() * 1000.0;
+                        state.paused = true;
+                        state.state = "paused".to_owned();
+                    }
+                }
+            }
+            Action::AnimationResume(target, id) => {
+                let clock =
+                    ANIM_CLOCKS.with(|map| map.borrow().get(&(target, id)).cloned());
+                if let Some(clock) = clock {
+                    let mut state = clock.borrow_mut();
+                    if state.running && state.paused {
+                        state.start = Instant::now()
+                            - Duration::from_secs_f32(state.elapsed_at_pause / 1000.0);
+                        state.paused = false;
+                        state.state = "running".to_owned();
+                    }
+                }
+            }
+            Action::AnimationStop(target, id) => {
+                let clock =
+                    ANIM_CLOCKS.with(|map| map.borrow().get(&(target, id)).cloned());
+                if let Some(clock) = clock {
+                    let mut state = clock.borrow_mut();
+                    state.running = false;
+                    state.state = "stopped".to_owned();
+                }
+            }
+            Action::ReadClipboard(target) => {
+                let text = cx
+                    .read_from_clipboard()
+                    .and_then(|item| item.text())
+                    .unwrap_or_default();
+                CLIPBOARD.with(|slot| {
+                    *slot.borrow_mut() = text.clone();
+                });
+                dispatch_event(target, "", "clipboard", json!({ "text": text }));
+                request_root_notify(cx, target);
+            }
+            Action::WriteClipboard(text) => {
+                cx.write_to_clipboard(ClipboardItem::new_string(text.clone()));
+                CLIPBOARD.with(|slot| {
+                    *slot.borrow_mut() = text;
+                });
+            }
         }
     }
+    refresh_displays(cx);
 }
 
 struct FsAssets;
@@ -1784,16 +3551,13 @@ impl AssetSource for FsAssets {
 }
 
 fn window_options_from_json(value: &Value, title: &str, width: f32, height: f32) -> (WindowOptions, Option<gpui::Point<gpui::Pixels>>) {
-    let window = value.get("window").and_then(|v| v.as_object());
     let mut options = WindowOptions::default();
     let mut origin = None;
-    if let Some(window) = window {
-        if let (Some(x), Some(y)) = (
-            window.get("x").and_then(|v| v.as_f64()),
-            window.get("y").and_then(|v| v.as_f64()),
-        ) {
-            origin = Some(point(px(x as f32), px(y as f32)));
-        }
+    if let (Some(x), Some(y)) = (
+        value.get("x").and_then(|v| v.as_f64()),
+        value.get("y").and_then(|v| v.as_f64()),
+    ) {
+        origin = Some(point(px(x as f32), px(y as f32)));
     }
     options.window_bounds = origin.map(|origin| {
         WindowBounds::Windowed(Bounds {
@@ -1801,6 +3565,11 @@ fn window_options_from_json(value: &Value, title: &str, width: f32, height: f32)
             size: size(px(width), px(height)),
         })
     });
+    options.kind = match value.get("kind").and_then(|v| v.as_str()) {
+        Some("popup") => WindowKind::PopUp,
+        Some("floating") => WindowKind::Floating,
+        _ => WindowKind::Normal,
+    };
     let titlebar = value
         .get("titlebar")
         .and_then(|v| v.as_str())
@@ -1858,6 +3627,47 @@ fn window_options_from_json(value: &Value, title: &str, width: f32, height: f32)
     (options, origin)
 }
 
+fn open_window_value(cx: &mut App, value: &Value) -> u64 {
+    let title = value
+        .get("title")
+        .and_then(|v| v.as_str())
+        .unwrap_or("MoonBit GPUI")
+        .to_owned();
+    let width = value.get("width").and_then(|v| v.as_f64()).unwrap_or(1100.0) as f32;
+    let height = value.get("height").and_then(|v| v.as_f64()).unwrap_or(760.0) as f32;
+    let tag = value
+        .get("tag")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_owned();
+    let (mut options, origin) = window_options_from_json(value, &title, width, height);
+    if origin.is_none() {
+        let bounds = Bounds::centered(None, size(px(width), px(height)), cx);
+        options.window_bounds = Some(WindowBounds::Windowed(bounds));
+    }
+    let window_id = allocate_window_id();
+    WINDOW_TAGS.with(|tags| {
+        tags.borrow_mut().insert(window_id, tag);
+    });
+    WINDOW_STATE.with(|states| {
+        states.borrow_mut().insert(
+            window_id,
+            WindowState {
+                title: title.clone(),
+                ..Default::default()
+            },
+        );
+    });
+    let _ = cx.open_window(options, move |window, cx| {
+        let handle = window.window_handle();
+        WINDOWS.with(|windows| {
+            windows.borrow_mut().insert(window_id, handle);
+        });
+        cx.new(move |cx| Root::new(window_id, cx))
+    });
+    window_id
+}
+
 fn start_application(
     options_json: Value,
     title: String,
@@ -1868,9 +3678,9 @@ fn start_application(
     event: EventFn,
     event_data: *mut c_void,
 ) -> i32 {
+    let _ = (title, width, height);
     VIEW.with(|slot| slot.set(Some((view, view_data))));
     EVENT.with(|slot| slot.set(Some((event, event_data))));
-    let (mut window_options, origin) = window_options_from_json(&options_json, &title, width, height);
     Application::new()
         .with_assets(FsAssets)
         .run(move |cx: &mut App| {
@@ -1883,27 +3693,32 @@ fn start_application(
                 Menu22 => 22, Menu23 => 23, Menu24 => 24, Menu25 => 25, Menu26 => 26,
                 Menu27 => 27, Menu28 => 28, Menu29 => 29, Menu30 => 30, Menu31 => 31,
             );
+            key_listeners!(
+                cx;
+                KeyAction0 => 0, KeyAction1 => 1, KeyAction2 => 2, KeyAction3 => 3,
+                KeyAction4 => 4, KeyAction5 => 5, KeyAction6 => 6, KeyAction7 => 7,
+                KeyAction8 => 8, KeyAction9 => 9, KeyAction10 => 10, KeyAction11 => 11,
+                KeyAction12 => 12, KeyAction13 => 13, KeyAction14 => 14, KeyAction15 => 15,
+                KeyAction16 => 16, KeyAction17 => 17, KeyAction18 => 18, KeyAction19 => 19,
+                KeyAction20 => 20, KeyAction21 => 21, KeyAction22 => 22, KeyAction23 => 23,
+                KeyAction24 => 24, KeyAction25 => 25, KeyAction26 => 26, KeyAction27 => 27,
+                KeyAction28 => 28, KeyAction29 => 29, KeyAction30 => 30, KeyAction31 => 31,
+                KeyAction32 => 32, KeyAction33 => 33, KeyAction34 => 34, KeyAction35 => 35,
+                KeyAction36 => 36, KeyAction37 => 37, KeyAction38 => 38, KeyAction39 => 39,
+                KeyAction40 => 40, KeyAction41 => 41, KeyAction42 => 42, KeyAction43 => 43,
+                KeyAction44 => 44, KeyAction45 => 45, KeyAction46 => 46, KeyAction47 => 47,
+                KeyAction48 => 48, KeyAction49 => 49, KeyAction50 => 50, KeyAction51 => 51,
+                KeyAction52 => 52, KeyAction53 => 53, KeyAction54 => 54, KeyAction55 => 55,
+                KeyAction56 => 56, KeyAction57 => 57, KeyAction58 => 58, KeyAction59 => 59,
+                KeyAction60 => 60, KeyAction61 => 61, KeyAction62 => 62, KeyAction63 => 63,
+            );
             cx.on_window_closed(|cx| {
                 if cx.windows().is_empty() {
                     cx.quit();
                 }
             })
             .detach();
-            if origin.is_none() {
-                let bounds = Bounds::centered(None, size(px(width), px(height)), cx);
-                window_options.window_bounds = Some(WindowBounds::Windowed(bounds));
-            }
-            let _ = cx.open_window(window_options, |_, cx| {
-                cx.new(|cx| Root {
-                    focus: cx.focus_handle(),
-                    focused: false,
-                    inputs: HashMap::new(),
-                    last_focused: String::new(),
-                    last_bounds: None,
-                    last_active: true,
-                    close_registered: false,
-                })
-            });
+            open_window_value(cx, &options_json);
             cx.activate(true);
         });
     0
@@ -1965,24 +3780,140 @@ pub extern "C" fn gpui_register_rows(cb: RowsFn, data: *mut c_void) {
 pub extern "C" fn gpui_notify() {}
 
 #[no_mangle]
+pub extern "C" fn gpui_open_window(value: *const u8) {
+    let parsed: Value = serde_json::from_str(&bytes_string(value)).unwrap_or_else(|_| json!({}));
+    QUEUE.with(|queue| queue.borrow_mut().push(Action::OpenWindow(parsed)));
+}
+
+#[no_mangle]
+pub extern "C" fn gpui_window_id() -> i64 {
+    current_window() as i64
+}
+
+#[no_mangle]
+pub extern "C" fn gpui_window_tag() -> *mut u8 {
+    let id = current_window();
+    let tag = WINDOW_TAGS.with(|tags| tags.borrow().get(&id).cloned().unwrap_or_default());
+    make_mbt_bytes(&tag)
+}
+
+#[no_mangle]
+pub extern "C" fn gpui_window_state() -> *mut u8 {
+    let id = current_window();
+    let text = WINDOW_STATE.with(|states| {
+        let states = states.borrow();
+        let state = states.get(&id).cloned().unwrap_or_default();
+        let (x, y, width, height) = state
+            .bounds
+            .map(|bounds| {
+                (
+                    f32::from(bounds.origin.x),
+                    f32::from(bounds.origin.y),
+                    f32::from(bounds.size.width),
+                    f32::from(bounds.size.height),
+                )
+            })
+            .unwrap_or((0.0, 0.0, 0.0, 0.0));
+        json!({
+            "id": id,
+            "tag": WINDOW_TAGS.with(|tags| tags.borrow().get(&id).cloned().unwrap_or_default()),
+            "x": x,
+            "y": y,
+            "width": width,
+            "height": height,
+            "scale": state.scale,
+            "active": state.active,
+            "fullscreen": state.fullscreen,
+            "minimized": state.minimized,
+            "maximized": state.maximized,
+            "title": state.title,
+        })
+        .to_string()
+    });
+    make_mbt_bytes(&text)
+}
+
+#[no_mangle]
 pub extern "C" fn gpui_set_title(title: *const u8) {
     let title = bytes_string(title);
-    QUEUE.with(|queue| queue.borrow_mut().push(Action::SetTitle(title)));
+    let window_id = current_window();
+    QUEUE.with(|queue| {
+        queue.borrow_mut().push(Action::SetTitle(window_id, title))
+    });
 }
 
 #[no_mangle]
 pub extern "C" fn gpui_minimize() {
-    QUEUE.with(|queue| queue.borrow_mut().push(Action::Minimize));
+    let window_id = current_window();
+    QUEUE.with(|queue| queue.borrow_mut().push(Action::Minimize(window_id)));
 }
 
 #[no_mangle]
 pub extern "C" fn gpui_toggle_fullscreen() {
-    QUEUE.with(|queue| queue.borrow_mut().push(Action::Fullscreen));
+    let window_id = current_window();
+    QUEUE.with(|queue| queue.borrow_mut().push(Action::Fullscreen(window_id)));
+}
+
+#[no_mangle]
+pub extern "C" fn gpui_set_fullscreen(value: i32) {
+    let window_id = current_window();
+    QUEUE.with(|queue| {
+        queue
+            .borrow_mut()
+            .push(Action::SetFullscreen(window_id, value != 0))
+    });
+}
+
+#[no_mangle]
+pub extern "C" fn gpui_set_minimized(value: i32) {
+    let window_id = current_window();
+    QUEUE.with(|queue| {
+        queue
+            .borrow_mut()
+            .push(Action::SetMinimized(window_id, value != 0))
+    });
+}
+
+#[no_mangle]
+pub extern "C" fn gpui_set_maximized(value: i32) {
+    let window_id = current_window();
+    QUEUE.with(|queue| {
+        queue
+            .borrow_mut()
+            .push(Action::SetMaximized(window_id, value != 0))
+    });
+}
+
+#[no_mangle]
+pub extern "C" fn gpui_resize(width: f64, height: f64) {
+    let window_id = current_window();
+    QUEUE.with(|queue| {
+        queue
+            .borrow_mut()
+            .push(Action::Resize(window_id, width as f32, height as f32))
+    });
+}
+
+#[no_mangle]
+pub extern "C" fn gpui_set_bounds(_x: f64, _y: f64, width: f64, height: f64) {
+    // gpui 0.2.2 has no public position setter after a window exists.
+    let window_id = current_window();
+    QUEUE.with(|queue| {
+        queue
+            .borrow_mut()
+            .push(Action::Resize(window_id, width as f32, height as f32))
+    });
 }
 
 #[no_mangle]
 pub extern "C" fn gpui_close_window() {
-    QUEUE.with(|queue| queue.borrow_mut().push(Action::Close));
+    let window_id = current_window();
+    QUEUE.with(|queue| queue.borrow_mut().push(Action::Close(window_id)));
+}
+
+#[no_mangle]
+pub extern "C" fn gpui_close_window_id(id: i64) {
+    QUEUE.with(|queue| queue.borrow_mut().push(Action::Close(id as u64)));
 }
 
 #[no_mangle]
@@ -1992,7 +3923,12 @@ pub extern "C" fn gpui_quit() {
 
 #[no_mangle]
 pub extern "C" fn gpui_after(ms: u64, timer_id: i64) {
-    QUEUE.with(|queue| queue.borrow_mut().push(Action::After(ms, timer_id)));
+    let window_id = current_window();
+    QUEUE.with(|queue| {
+        queue
+            .borrow_mut()
+            .push(Action::After(window_id, ms, timer_id))
+    });
 }
 
 #[no_mangle]
@@ -2002,58 +3938,301 @@ pub extern "C" fn gpui_set_menus(value: *const u8) {
 }
 
 #[no_mangle]
+pub extern "C" fn gpui_bind_keys(value: *const u8) {
+    let spec = bytes_string(value);
+    QUEUE.with(|queue| queue.borrow_mut().push(Action::BindKeys(spec)));
+}
+
+#[no_mangle]
 pub extern "C" fn gpui_prompt(value: *const u8) {
     let parsed: Value = serde_json::from_str(&bytes_string(value)).unwrap_or_else(|_| json!({}));
-    QUEUE.with(|queue| queue.borrow_mut().push(Action::Prompt(parsed)));
+    let window_id = current_window();
+    QUEUE.with(|queue| {
+        queue.borrow_mut().push(Action::Prompt(window_id, parsed))
+    });
+}
+
+#[no_mangle]
+pub extern "C" fn gpui_prompt_for_paths(value: *const u8) {
+    let parsed: Value = serde_json::from_str(&bytes_string(value)).unwrap_or_else(|_| json!({}));
+    let window_id = current_window();
+    QUEUE.with(|queue| {
+        queue
+            .borrow_mut()
+            .push(Action::PromptForPaths(window_id, parsed))
+    });
+}
+
+#[no_mangle]
+pub extern "C" fn gpui_prompt_for_new_path(value: *const u8) {
+    let parsed: Value = serde_json::from_str(&bytes_string(value)).unwrap_or_else(|_| json!({}));
+    let window_id = current_window();
+    QUEUE.with(|queue| {
+        queue
+            .borrow_mut()
+            .push(Action::PromptForNewPath(window_id, parsed))
+    });
 }
 
 #[no_mangle]
 pub extern "C" fn gpui_focus(id: *const u8) {
     let id = bytes_string(id);
-    QUEUE.with(|queue| queue.borrow_mut().push(Action::Focus(id)));
+    let window_id = current_window();
+    QUEUE.with(|queue| {
+        queue.borrow_mut().push(Action::Focus(window_id, id))
+    });
 }
 
 #[no_mangle]
 pub extern "C" fn gpui_focus_next() {
-    QUEUE.with(|queue| queue.borrow_mut().push(Action::FocusNext));
+    let window_id = current_window();
+    QUEUE.with(|queue| queue.borrow_mut().push(Action::FocusNext(window_id)));
 }
 
 #[no_mangle]
 pub extern "C" fn gpui_focus_previous() {
-    QUEUE.with(|queue| queue.borrow_mut().push(Action::FocusPrevious));
+    let window_id = current_window();
+    QUEUE.with(|queue| {
+        queue
+            .borrow_mut()
+            .push(Action::FocusPrevious(window_id))
+    });
 }
 
 #[no_mangle]
 pub extern "C" fn gpui_blur() {
-    QUEUE.with(|queue| queue.borrow_mut().push(Action::Blur));
+    let window_id = current_window();
+    QUEUE.with(|queue| queue.borrow_mut().push(Action::Blur(window_id)));
 }
 
 #[no_mangle]
 pub extern "C" fn gpui_focused_id() -> *mut u8 {
-    let id = FOCUSED_ID.with(|slot| slot.borrow().clone());
+    let window_id = current_window();
+    let id = FOCUSED_ID.with(|map| {
+        map.borrow()
+            .get(&window_id)
+            .cloned()
+            .unwrap_or_default()
+    });
     make_mbt_bytes(&id)
 }
 
 #[no_mangle]
 pub extern "C" fn gpui_scroll_to(id: *const u8, x: f64, y: f64) {
     let id = bytes_string(id);
-    QUEUE.with(|queue| queue.borrow_mut().push(Action::ScrollTo(id, x as f32, y as f32)));
+    let window_id = current_window();
+    QUEUE.with(|queue| {
+        queue
+            .borrow_mut()
+            .push(Action::ScrollTo(window_id, id, x as f32, y as f32))
+    });
 }
 
 #[no_mangle]
 pub extern "C" fn gpui_scroll_index(id: *const u8, index: i32) {
     let id = bytes_string(id);
+    let window_id = current_window();
     QUEUE.with(|queue| {
         queue
             .borrow_mut()
-            .push(Action::ListScrollTo(id, index.max(0) as usize))
+            .push(Action::ListScrollTo(window_id, id, index.max(0) as usize))
     });
+}
+
+#[no_mangle]
+pub extern "C" fn gpui_editor_undo(id: *const u8) {
+    let id = bytes_string(id);
+    let window_id = current_window();
+    QUEUE.with(|queue| {
+        queue
+            .borrow_mut()
+            .push(Action::EditorUndo(window_id, id))
+    });
+}
+
+#[no_mangle]
+pub extern "C" fn gpui_editor_redo(id: *const u8) {
+    let id = bytes_string(id);
+    let window_id = current_window();
+    QUEUE.with(|queue| {
+        queue
+            .borrow_mut()
+            .push(Action::EditorRedo(window_id, id))
+    });
+}
+
+#[no_mangle]
+pub extern "C" fn gpui_tick(id: i64, ms: f64) {
+    let window_id = current_window();
+    let generation = animation_generation();
+    QUEUE.with(|queue| {
+        queue
+            .borrow_mut()
+            .push(Action::Tick(window_id, id, ms as f32, generation))
+    });
+}
+
+#[no_mangle]
+pub extern "C" fn gpui_tick_stop(id: i64) {
+    let window_id = current_window();
+    QUEUE.with(|queue| {
+        queue
+            .borrow_mut()
+            .push(Action::TickStop(window_id, id))
+    });
+}
+
+#[no_mangle]
+pub extern "C" fn gpui_delay(id: i64, ms: f64) {
+    let window_id = current_window();
+    let generation = animation_generation();
+    QUEUE.with(|queue| {
+        queue
+            .borrow_mut()
+            .push(Action::Delay(window_id, id, ms as f32, generation))
+    });
+}
+
+#[no_mangle]
+pub extern "C" fn gpui_delay_cancel(id: i64) {
+    let window_id = current_window();
+    QUEUE.with(|queue| {
+        queue
+            .borrow_mut()
+            .push(Action::DelayCancel(window_id, id))
+    });
+}
+
+#[no_mangle]
+pub extern "C" fn gpui_animation(id: i64, ms: f64, easing_name: *const u8) {
+    let window_id = current_window();
+    let easing_name = bytes_string(easing_name);
+    let generation = animation_generation();
+    QUEUE.with(|queue| {
+        queue.borrow_mut().push(Action::AnimationStart(
+            window_id,
+            id,
+            ms as f32,
+            easing_name,
+            generation,
+        ))
+    });
+}
+
+#[no_mangle]
+pub extern "C" fn gpui_animation_pause(id: i64) {
+    let window_id = current_window();
+    QUEUE.with(|queue| {
+        queue
+            .borrow_mut()
+            .push(Action::AnimationPause(window_id, id))
+    });
+}
+
+#[no_mangle]
+pub extern "C" fn gpui_animation_resume(id: i64) {
+    let window_id = current_window();
+    QUEUE.with(|queue| {
+        queue
+            .borrow_mut()
+            .push(Action::AnimationResume(window_id, id))
+    });
+}
+
+#[no_mangle]
+pub extern "C" fn gpui_animation_stop(id: i64) {
+    let window_id = current_window();
+    QUEUE.with(|queue| {
+        queue
+            .borrow_mut()
+            .push(Action::AnimationStop(window_id, id))
+    });
+}
+
+fn animation_clock(id: i64) -> Option<Rc<RefCell<AnimClock>>> {
+    let window_id = current_window();
+    ANIM_CLOCKS.with(|map| map.borrow().get(&(window_id, id)).cloned())
+}
+
+#[no_mangle]
+pub extern "C" fn gpui_animation_phase(id: i64) -> f64 {
+    match animation_clock(id) {
+        Some(clock) => {
+            let state = clock.borrow();
+            easing_value(&state.easing, state.phase) as f64
+        }
+        None => 0.0,
+    }
+}
+
+#[no_mangle]
+pub extern "C" fn gpui_animation_state(id: i64) -> *mut u8 {
+    let text = match animation_clock(id) {
+        Some(clock) => {
+            let state = clock.borrow();
+            json!({
+                "phase": easing_value(&state.easing, state.phase),
+                "raw": state.phase,
+                "state": state.state,
+                "running": state.running,
+            })
+            .to_string()
+        }
+        None => json!({
+            "phase": 0.0,
+            "raw": 0.0,
+            "state": "idle",
+            "running": false,
+        })
+        .to_string(),
+    };
+    make_mbt_bytes(&text)
+}
+
+#[no_mangle]
+pub extern "C" fn gpui_easing_at(name: *const u8, t: f64) -> f64 {
+    easing_value(&bytes_string(name), t as f32) as f64
+}
+
+#[no_mangle]
+pub extern "C" fn gpui_read_clipboard() -> *mut u8 {
+    let text = CLIPBOARD.with(|slot| slot.borrow().clone());
+    make_mbt_bytes(&text)
+}
+
+#[no_mangle]
+pub extern "C" fn gpui_request_clipboard() {
+    let window_id = current_window();
+    QUEUE.with(|queue| {
+        queue
+            .borrow_mut()
+            .push(Action::ReadClipboard(window_id))
+    });
+}
+
+#[no_mangle]
+pub extern "C" fn gpui_write_clipboard(value: *const u8) {
+    let text = bytes_string(value);
+    QUEUE.with(|queue| queue.borrow_mut().push(Action::WriteClipboard(text)));
+}
+
+#[no_mangle]
+pub extern "C" fn gpui_displays() -> *mut u8 {
+    let text = DISPLAYS.with(|slot| json!(slot.borrow().clone()).to_string());
+    make_mbt_bytes(&text)
+}
+
+#[no_mangle]
+pub extern "C" fn gpui_primary_display() -> *mut u8 {
+    let text = PRIMARY_DISPLAY.with(|slot| slot.borrow().to_string());
+    make_mbt_bytes(&text)
 }
 
 #[no_mangle]
 pub extern "C" fn gpui_scroll_offset(id: *const u8) -> *mut u8 {
     let id = bytes_string(id);
-    let offset = SCROLL.with(|map| map.borrow().get(&id).cloned());
+    let window_id = current_window();
+    let offset = SCROLL.with(|map| map.borrow().get(&(window_id, id)).cloned());
     let text = match offset {
         Some(handle) => {
             let offset = handle.offset();
@@ -2071,12 +4250,18 @@ pub extern "C" fn gpui_scroll_offset(id: *const u8) -> *mut u8 {
 #[no_mangle]
 pub extern "C" fn gpui_list_offset(id: *const u8) -> *mut u8 {
     let id = bytes_string(id);
-    let handle = LIST_SCROLL.with(|map| map.borrow().get(&id).cloned());
+    let window_id = current_window();
+    let handle = LIST_SCROLL.with(|map| map.borrow().get(&(window_id, id.clone())).cloned());
     let text = match handle {
         Some(handle) => {
             let state = handle.0.borrow();
             let offset = state.base_handle.offset();
-            let count = LIST_COUNT.with(|map| map.borrow().get(&id).copied().unwrap_or(0));
+            let count = LIST_COUNT.with(|map| {
+                map.borrow()
+                    .get(&(window_id, id))
+                    .copied()
+                    .unwrap_or(0)
+            });
             let row_height = list_row_height(&state, count);
             let index = ((-f32::from(offset.y)) / row_height).floor().max(0.0) as usize;
             json!({

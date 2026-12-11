@@ -3,6 +3,7 @@
 ///|
 /// One GPUI input event, flattened to what an app usually reads.
 pub struct Event {
+  window_id : Int64
   id : String
   type_ : String
   key : String
@@ -19,6 +20,7 @@ pub struct Event {
   alt : Bool
   cmd : Bool
   timer_id : Int64
+  timer_kind : String
   menu_id : Int32
   prompt_id : Int64
   answer : Int32
@@ -26,12 +28,26 @@ pub struct Event {
   height : Double
   focused_id : String
   payload : String
+  request_id : Int64
+  paths : Array[String]
+  path : String
+  cancelled : Bool
+  action_name : String
+  cursor : Int32
+  anchor : Int32
+  selected : String
+  lines : Int32
+  mouse_event : String
+  box_w : Double
+  box_h : Double
+  clipboard : String
 }
 
 ///|
 /// Parses the shim's event JSON.
 pub fn Event::from_json(source : String) -> Event {
   let event = {
+    window_id: 0L,
     id: "",
     type_: "",
     key: "",
@@ -48,6 +64,7 @@ pub fn Event::from_json(source : String) -> Event {
     alt: false,
     cmd: false,
     timer_id: 0L,
+    timer_kind: "",
     menu_id: 0,
     prompt_id: 0L,
     answer: 0,
@@ -55,6 +72,19 @@ pub fn Event::from_json(source : String) -> Event {
     height: 0.0,
     focused_id: "",
     payload: "",
+    request_id: 0L,
+    paths: [],
+    path: "",
+    cancelled: false,
+    action_name: "",
+    cursor: 0,
+    anchor: 0,
+    selected: "",
+    lines: 1,
+    mouse_event: "",
+    box_w: 0.0,
+    box_h: 0.0,
+    clipboard: "",
   }
   let json = @json.parse(source) catch { _ => return event }
   match json {
@@ -68,6 +98,7 @@ pub fn Event::from_json(source : String) -> Event {
         None => ""
       }
       {
+        window_id: int64_field(fields, "windowId"),
         id: string_field(fields, "id"),
         type_: string_field(fields, "type"),
         key: string_field(fields, "key"),
@@ -84,6 +115,7 @@ pub fn Event::from_json(source : String) -> Event {
         alt: bool_field(modifiers, "alt"),
         cmd: bool_field(modifiers, "cmd"),
         timer_id: int64_field(fields, "timerId"),
+        timer_kind: string_field(fields, "timerKind"),
         menu_id: int_field(fields, "menuId"),
         prompt_id: int64_field(fields, "promptId"),
         answer: int_field(fields, "answer"),
@@ -91,10 +123,29 @@ pub fn Event::from_json(source : String) -> Event {
         height: double_field(fields, "height"),
         focused_id: string_field(fields, "focusedId"),
         payload,
+        request_id: int64_field(fields, "requestId"),
+        paths: string_array_field(fields, "paths"),
+        path: string_field(fields, "path"),
+        cancelled: bool_field(fields, "cancelled"),
+        action_name: string_field(fields, "name"),
+        cursor: int_field(fields, "cursor"),
+        anchor: int_field(fields, "anchor"),
+        selected: string_field(fields, "selected"),
+        lines: int_field(fields, "lines"),
+        mouse_event: string_field(fields, "event"),
+        box_w: double_field(fields, "w"),
+        box_h: double_field(fields, "h"),
+        clipboard: string_field(fields, "text"),
       }
     }
     _ => event
   }
+}
+
+///|
+/// The window that produced the event.
+pub fn Event::window_id(self : Event) -> Int64 {
+  self.window_id
 }
 
 ///|
@@ -132,6 +183,56 @@ pub fn Event::payload_text(self : Event) -> String {
   match self.payload_json() {
     @json.Json::String(s) => s
     _ => self.payload
+  }
+}
+
+///|
+/// The request id carried by `paths` and `newPath` events.
+pub fn Event::request_id(self : Event) -> Int64 {
+  self.request_id
+}
+
+///|
+/// The chosen paths of a `paths` event, or an empty array.
+pub fn Event::paths(self : Event) -> Array[String] {
+  self.paths
+}
+
+///|
+/// The chosen path of a `newPath` event, or `""`.
+pub fn Event::path(self : Event) -> String {
+  self.path
+}
+
+///|
+/// The action name carried by a `keyAction` event, or `""`.
+pub fn Event::action_name(self : Event) -> String {
+  self.action_name
+}
+
+///|
+/// True when a path dialog was cancelled.
+pub fn Event::cancelled(self : Event) -> Bool {
+  self.cancelled
+}
+
+///|
+fn string_array_field(
+  fields : Map[String, @json.Json],
+  key : String,
+) -> Array[String] {
+  match fields.get(key) {
+    Some(@json.Json::Array(values)) => {
+      let result = []
+      for value in values {
+        match value {
+          @json.Json::String(text) => result.push(text)
+          _ => ()
+        }
+      }
+      result
+    }
+    _ => []
   }
 }
 

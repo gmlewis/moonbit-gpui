@@ -735,6 +735,55 @@ fn canvas_page(p : Palette) -> @gpui.Node {
           12,
         ),
         @gpui.canvas(ops, 900, 240).w_full().rounded(10).bg(p.sunken),
+        @gpui.canvas_paths(
+          [
+            @gpui.canvas_path(
+              [
+                @gpui.path_move(0.05, 0.85),
+                @gpui.path_cubic(0.18, 0.3, 0.26, 0.2, 0.34, 0.55),
+                @gpui.path_cubic(0.45, 0.9, 0.52, 0.95, 0.62, 0.6),
+                @gpui.path_cubic(0.7, 0.35, 0.8, 0.25, 0.95, 0.4),
+                @gpui.path_line(0.95, 0.95),
+                @gpui.path_line(0.05, 0.95),
+                @gpui.path_close(),
+              ],
+              fill="#7c9cff33",
+            ),
+            @gpui.canvas_path(
+              [@gpui.path_move(0.05, 0.5), @gpui.path_line(0.95, 0.5)],
+              stroke=p.faint,
+              width=1.0,
+              dash=[5.0, 5.0],
+            ),
+            @gpui.canvas_path(
+              [
+                @gpui.path_move(0.05, 0.85),
+                @gpui.path_cubic(0.18, 0.3, 0.26, 0.2, 0.34, 0.55),
+                @gpui.path_cubic(0.45, 0.9, 0.52, 0.95, 0.62, 0.6),
+                @gpui.path_cubic(0.7, 0.35, 0.8, 0.25, 0.95, 0.4),
+              ],
+              stroke=p.accent,
+              width=3.0,
+            ),
+            @gpui.canvas_path(
+              [
+                @gpui.path_move(0.55, 0.18),
+                @gpui.path_arc(0.08, 0.08, 0.0, true, false, 0.73, 0.18),
+              ],
+              stroke=p.warning,
+              width=3.0,
+            ),
+          ],
+          900,
+          220,
+        )
+        .w_full()
+        .rounded(10)
+        .bg(p.sunken),
+        muted(
+          p, "Cubic Béziers, a translucent fill, a dashed guide and an arc, all built from MoonBit path commands.",
+          11,
+        ),
       ]),
       hbox(
         [
@@ -743,11 +792,48 @@ fn canvas_page(p : Palette) -> @gpui.Node {
             @gpui.div().grid(3).w_full().gap(10).children(tiles),
           ]).grow(1.0),
           card(p, [
-            section_title(p, "Image", "local PNG"),
+            section_title(p, "Image", "local PNG, loading and fallback"),
             @gpui.image("assets/moonbit-gpui-mascot.png", width=180, height=180).rounded(
               20,
             ),
             muted(p, "The mascot, loaded from disk by GPUI.", 11),
+            @gpui.image_with(
+              "assets/moonbit-gpui-mascot.png",
+              @gpui.div()
+              .w(120)
+              .h(80)
+              .rounded(10)
+              .bg(p.sunken)
+              .flex_row()
+              .items_center()
+              .justify_center()
+              .child(
+                @gpui.text_view("loading…").text_size(11).text_color(p.faint),
+              ),
+              @gpui.text_view("missing").text_size(11).text_color(p.danger),
+            )
+            .w(120)
+            .h(80)
+            .rounded(10),
+            @gpui.image_with(
+              "assets/does-not-exist.png",
+              @gpui.text_view("loading…").text_size(11).text_color(p.faint),
+              @gpui.div()
+              .w(120)
+              .h(80)
+              .rounded(10)
+              .border(1, p.danger)
+              .flex_row()
+              .items_center()
+              .justify_center()
+              .child(
+                @gpui.text_view("image unavailable")
+                .text_size(11)
+                .text_color(p.danger),
+              ),
+            )
+            .w(120)
+            .h(80),
           ]).grow(1.0),
         ],
         12,
@@ -759,7 +845,8 @@ fn canvas_page(p : Palette) -> @gpui.Node {
           12,
         ),
         muted(
-          p, "Text input still lacks IME, selection and multi-window support.", 12,
+          p, "The editor has selection, clipboard and undo/redo; multi-window, dialogs, shortcuts, timers, paths and components are bound too.",
+          12,
         ),
       ]),
     ],
@@ -819,6 +906,9 @@ fn App::timeline(self : App, p : Palette) -> @gpui.Node {
 
 ///|
 fn App::settings(self : App, p : Palette) -> @gpui.Node {
+  let info = @gpui.window_info()
+  let screens = @gpui.displays()
+  let primary = @gpui.primary_display()
   let themes = []
   for name in ["dark", "light", "nord"] {
     if self.theme == name {
@@ -835,7 +925,7 @@ fn App::settings(self : App, p : Palette) -> @gpui.Node {
       accents.push(ghost_button(p, name, fn(_) { self.set_accent(name) }))
     }
   }
-  vbox(
+  let page = vbox(
     [
       card(p, [
         section_title(p, "Appearance", "inline palette, no CSS"),
@@ -873,6 +963,168 @@ fn App::settings(self : App, p : Palette) -> @gpui.Node {
         muted(p, "resize / move: " + self.resize_note, 11),
       ]),
       card(p, [
+        section_title(p, "Windows", "multi-window, floating and popup"),
+        hbox(
+          [
+            ghost_button(p, "Pop out inspector", fn(_) { self.open_inspector() }),
+            ghost_button(p, "Quick palette", fn(_) { self.open_palette() }),
+            ghost_button(p, "Resize +100", fn(_) {
+              let info = @gpui.window_info()
+              @gpui.resize_window(
+                info.width.to_int() + 100,
+                info.height.to_int(),
+              )
+            }),
+          ],
+          8,
+        ),
+        muted(
+          p,
+          "window " +
+          info.id.to_string() +
+          " · tag " +
+          (if info.tag == "" { "main" } else { info.tag }) +
+          " · " +
+          info.width.to_int().to_string() +
+          "×" +
+          info.height.to_int().to_string() +
+          " · scale " +
+          info.scale.to_string(),
+          11,
+        ),
+        muted(
+          p,
+          "last action: " +
+          self.windows_note +
+          " · close an extra window without losing this one",
+          11,
+        ),
+      ]),
+      card(p, [
+        section_title(
+          p, "Native dialogs", "files, folders, save and a prompt queue",
+        ),
+        hbox(
+          [
+            ghost_button(p, "Open file…", fn(_) {
+              @gpui.open_paths(request_id=1L, prompt="Choose a file")
+            }),
+            ghost_button(p, "Open folder…", fn(_) {
+              @gpui.open_paths(
+                request_id=2L,
+                files=false,
+                directories=true,
+                prompt="Choose a folder",
+              )
+            }),
+            ghost_button(p, "Save as…", fn(_) {
+              @gpui.new_path(request_id=10L, suggested_name="notes.txt")
+            }),
+          ],
+          8,
+        ),
+        hbox(
+          [
+            ghost_button(p, "Open several…", fn(_) {
+              @gpui.open_paths(
+                request_id=3L,
+                multiple=true,
+                prompt="Choose files",
+              )
+            }),
+            ghost_button(p, "Two prompts", fn(_) {
+              @gpui.prompt(
+                "info",
+                "First of two prompts",
+                "Queued while another dialog is up.",
+                ["One", "Cancel"],
+                100L,
+              )
+              @gpui.prompt(
+                "info",
+                "Second of two prompts",
+                "Shown after the first answers.",
+                ["Two", "Cancel"],
+                101L,
+              )
+              self.log("two prompts requested in one frame")
+            }),
+          ],
+          8,
+        ),
+        muted(p, "file: " + self.file_note, 11),
+        muted(p, "folder: " + self.folder_note, 11),
+        muted(p, "save: " + self.save_note, 11),
+        muted(p, "multi: " + self.multi_note, 11),
+      ]),
+      card(p, [
+        section_title(p, "Components", "checkbox, slider, progress, tooltip"),
+        checkbox(p, "Reduce motion", self.reduce_motion, fn() {
+          self.reduce_motion = !self.reduce_motion
+        }),
+        slider(
+          p,
+          self.slider_value,
+          fn() { self.slider_dragging },
+          fn(value) { self.slider_dragging = value },
+          fn(value) { self.set_slider(value) },
+        ),
+        progress_bar(p, self.slider_value),
+        divider(p),
+        hbox(
+          [
+            tooltip(
+              p,
+              "Hover for a tip",
+              "Built from a hover event and an absolute div.",
+              self.tip_open,
+              fn(open) { self.tip_open = open },
+            ),
+            ghost_button(p, "Popover", fn(_) {
+              self.popover_open = !self.popover_open
+            }),
+          ],
+          10,
+        ),
+        muted(
+          p, "Drag the slider past its ends; the drag survives the edge.", 11,
+        ),
+      ]),
+      card(p, [
+        section_title(p, "Clipboard and displays", "system integration"),
+        hbox(
+          [
+            ghost_button(p, "Copy", fn(_) {
+              @gpui.write_clipboard("MoonBit × GPUI clipboard")
+              self.clipboard_note = "written"
+              self.log("clipboard written")
+            }),
+            ghost_button(p, "Paste", fn(_) { @gpui.request_clipboard() }),
+            @gpui.text_view(self.clipboard_note).text_size(11).text_color(p.dim),
+          ],
+          8,
+        ),
+        muted(
+          p,
+          "displays: " +
+          screens.length().to_string() +
+          " · " +
+          (match primary {
+            Some(screen) =>
+              "primary " +
+              screen.width.to_int().to_string() +
+              "×" +
+              screen.height.to_int().to_string() +
+              " @ " +
+              screen.x.to_int().to_string() +
+              "," +
+              screen.y.to_int().to_string()
+            None => "no primary display"
+          }),
+          11,
+        ),
+      ]),
+      card(p, [
         section_title(p, "Typography", "font scale"),
         hbox(
           [
@@ -900,6 +1152,33 @@ fn App::settings(self : App, p : Palette) -> @gpui.Node {
     ],
     16,
   )
+  if self.popover_open {
+    page.child(
+      @gpui.anchored(
+        card(p, [
+          hbox(
+            [
+              section_title(p, "Popover", "anchored above siblings"),
+              @gpui.spacer(),
+              quiet_button(p, "✕", fn(_) { self.popover_open = false }),
+            ],
+            8,
+          ),
+          muted(
+            p, "Laid out next to window coordinates and snapped away from the edges.",
+            11,
+          ),
+        ])
+        .w(280)
+        .shadow("xl"),
+        640.0,
+        220.0,
+        priority=5,
+      ),
+    )
+  } else {
+    page
+  }
 }
 
 ///|
@@ -973,8 +1252,158 @@ fn App::lab(self : App, p : Palette) -> @gpui.Node {
     self.lab_focus(p),
     lab_motion(p),
     lab_text(p),
+    lab_runs(p),
+    lab_style(p),
+    self.lab_clocks(p),
     self.lab_window(p),
+    self.lab_notes(p),
+    self.lab_scroll(p),
+    lab_table(self, p),
+    lab_tree(self, p),
+    lab_key_list(p),
   ])
+}
+
+///|
+fn App::lab_scroll(self : App, p : Palette) -> @gpui.Node {
+  let rows = []
+  for index in 0..<20 {
+    rows.push(
+      @gpui.div()
+      .h(22)
+      .flex_row()
+      .items_center()
+      .px(8)
+      .rounded(5)
+      .bg(if index % 2 == 0 { p.surface } else { p.sunken })
+      .child(
+        @gpui.text_view("Scroll row " + (index + 1).to_string())
+        .text_size(11)
+        .text_color(p.dim),
+      ),
+    )
+  }
+  let offset = @gpui.scroll_offset("cust-scroll").1
+  card(p, [
+    section_title(p, "Custom scrollbar", "window-level mouse drag"),
+    @gpui.div()
+    .flex_row()
+    .gap(8)
+    .w_full()
+    .child(
+      @gpui.div()
+      .named("cust-scroll")
+      .h(160)
+      .grow(1.0)
+      .overflow_y_scroll()
+      .child(vbox(rows, 4)),
+    )
+    .child(
+      custom_scrollbar(
+        p,
+        "cust-scroll",
+        520.0,
+        160.0,
+        offset,
+        fn() { self.scroll_dragging },
+        fn(value) { self.scroll_dragging = value },
+      ).h(160),
+    ),
+    muted(p, "offset " + offset.to_int().to_string() + " px", 11),
+  ]).grow(1.0)
+}
+
+///|
+fn lab_table(app : App, p : Palette) -> @gpui.Node {
+  let rows = table_rows(app.table_sort)
+  card(p, [
+    section_title(p, "Data table", "sortable header over rows"),
+    data_table(p, ["NAME", "COUNT", "STATUS"], rows, app.table_sort, fn(
+      column,
+    ) {
+      app.table_sort = column
+      app.log("table sorted by column " + column.to_string())
+    }),
+  ]).grow(1.0)
+}
+
+///|
+fn lab_tree(app : App, p : Palette) -> @gpui.Node {
+  card(p, [
+    section_title(p, "Tree", "expand and collapse rows"),
+    tree_view(
+      p,
+      ["src", "examples"],
+      ["main.mbt · view.mbt · components.mbt", "demo/ · hello/"],
+      app.tree_open,
+      fn(index) { app.toggle_tree(index) },
+    ),
+  ]).grow(1.0)
+}
+
+///|
+fn lab_key_list(p : Palette) -> @gpui.Node {
+  card(p, [
+    section_title(p, "Keyboard list", "focus it, then Home/End/PgUp/PgDn"),
+    key_list(p, "nav-rows", 500, 180, 24, fn(index) {
+      @gpui.div()
+      .flex_row()
+      .items_center()
+      .gap(8)
+      .w_full()
+      .h(24)
+      .px(8)
+      .bg(if index % 2 == 0 { p.surface } else { p.sunken })
+      .child(
+        @gpui.text_view("#" + (index + 1).to_string())
+        .text_size(10)
+        .text_color(p.faint),
+      )
+      .child(
+        @gpui.text_view("Keyboard row " + (index + 1).to_string())
+        .text_size(11)
+        .text_color(p.dim),
+      )
+    }),
+    muted(
+      p,
+      "top row " + (@gpui.list_offset("nav-rows").0 + 1).to_string() + " of 500",
+      11,
+    ),
+  ]).grow(1.0)
+}
+
+///|
+fn App::lab_notes(self : App, p : Palette) -> @gpui.Node {
+  card(p, [
+    hbox(
+      [
+        section_title(p, "Notes editor", "multi-line, selection, undo/redo"),
+        @gpui.spacer(),
+        quiet_button(p, "Undo", fn(_) { @gpui.editor_undo("notes-editor") }),
+        quiet_button(p, "Redo", fn(_) { @gpui.editor_redo("notes-editor") }),
+      ],
+      8,
+    ),
+    @gpui.editor(
+      self.notes,
+      "Write some notes…",
+      on_change=Some(fn(event) { self.notes_changed(event) }),
+    )
+    .named("notes-editor")
+    .w_full()
+    .h(150)
+    .p(8)
+    .bg(p.sunken)
+    .border(1, p.line)
+    .rounded(8)
+    .overflow_hidden(),
+    muted(p, self.notes_info, 11),
+    muted(
+      p, "↵ newline · Shift+arrows select · ⌘A/⌘C/⌘X/⌘V · ⌘Z/⇧⌘Z undo · Home/End/PgUp/PgDn",
+      11,
+    ),
+  ]).grow(1.0)
 }
 
 ///|
@@ -1220,6 +1649,189 @@ fn lab_text(p : Palette) -> @gpui.Node {
 }
 
 ///|
+fn lab_runs(p : Palette) -> @gpui.Node {
+  card(p, [
+    section_title(p, "Rich inline text", "styled runs inside one line"),
+    @gpui.text_runs([
+      @gpui.span("fn ", color=p.accent, bold=true),
+      @gpui.span("main", color=p.ink, bold=true),
+      @gpui.span("() { ", color=p.dim),
+      @gpui.span("// entry point", color=p.faint, italic=true),
+      @gpui.span(" }", color=p.dim),
+    ]).text_size(13),
+    @gpui.text_runs([
+      @gpui.span("Search: ", color=p.faint),
+      @gpui.span("gpui", color=p.ink, bold=true, background=p.sunken),
+      @gpui.span(" binding for ", color=p.dim),
+      @gpui.span("MoonBit", color=p.accent, underline=true),
+      @gpui.span(" — deprecated", color=p.danger, strikethrough=true),
+    ]).text_size(13),
+    muted(
+      p, "Each run can change color, weight, slant, underline and background.", 11,
+    ),
+  ]).grow(1.0)
+}
+
+///|
+fn lab_style(p : Palette) -> @gpui.Node {
+  card(p, [
+    section_title(p, "Style depth", "corners, spans, patterns, OKLab"),
+    hbox(
+      [
+        @gpui.div().w(54).h(54).rounded_corners(18, 4, 18, 4).bg(p.accent),
+        @gpui.div()
+        .w(54)
+        .h(54)
+        .pattern_slash(p.faint, width=1.0, interval=5.0)
+        .bg(p.sunken)
+        .border(1, p.line),
+        @gpui.div()
+        .w(120)
+        .h(54)
+        .rounded(10)
+        .bg_gradient(120.0, p.accent, p.success, color_space="oklab"),
+        @gpui.text_view("wavy underline")
+        .text_size(13)
+        .text_color(p.ink)
+        .underline_style(color=p.warning, thickness=1.0, wavy=true),
+      ],
+      10,
+    ),
+    @gpui.div()
+    .grid(2)
+    .gap(8)
+    .w_full()
+    .child(
+      @gpui.div()
+      .col_span(2)
+      .h(28)
+      .rounded(6)
+      .bg(p.sunken)
+      .flex_row()
+      .items_center()
+      .px(8)
+      .child(@gpui.text_view("col span 2").text_size(11).text_color(p.dim)),
+    )
+    .child(
+      @gpui.div()
+      .row_span(2)
+      .h(64)
+      .rounded(6)
+      .bg(p.sunken)
+      .flex_row()
+      .items_center()
+      .justify_center()
+      .child(@gpui.text_view("row span 2").text_size(11).text_color(p.dim)),
+    )
+    .child(
+      @gpui.div()
+      .h(28)
+      .rounded(6)
+      .bg(p.sunken)
+      .flex_row()
+      .items_center()
+      .px(8)
+      .child(@gpui.text_view("cell").text_size(11).text_color(p.dim)),
+    )
+    .child(
+      @gpui.div()
+      .h(28)
+      .rounded(6)
+      .bg(p.sunken)
+      .hover_bg(p.accent)
+      .active_bg(p.success)
+      .cursor_pointer()
+      .hover_style("borderRadius", @json.Json::number(999.0))
+      .flex_row()
+      .items_center()
+      .px(8)
+      .child(
+        @gpui.text_view("hover refinement").text_size(11).text_color(p.dim),
+      ),
+    ),
+    @gpui.div()
+    .named("style-focus")
+    .focusable()
+    .focus_style("backgroundColor", @json.Json::string(p.success))
+    .on_click(fn(_) { @gpui.focus("style-focus") })
+    .px(10)
+    .py(6)
+    .rounded(7)
+    .bg(p.sunken)
+    .child(
+      @gpui.text_view("focus me: focus refinement")
+      .text_size(11)
+      .text_color(p.ink),
+    ),
+    @gpui.div()
+    .w_full()
+    .overflow_hidden()
+    .child(
+      @gpui.text_view(
+        "This line is far too long for its box and is truncated with an ellipsis instead of overflowing the card.",
+      )
+      .text_size(12)
+      .text_color(p.dim)
+      .white_space("nowrap")
+      .text_overflow_truncate(),
+    ),
+  ]).grow(1.0)
+}
+
+///|
+fn App::lab_clocks(self : App, p : Palette) -> @gpui.Node {
+  let phase = @gpui.animation_phase(9L)
+  card(p, [
+    section_title(p, "Clocks", "tick, delay and an eased animation"),
+    hbox(
+      [
+        pill(p, "ticks", p.faint),
+        @gpui.text_view(self.clock_ticks.to_string())
+        .text_size(13)
+        .text_color(p.accent),
+        @gpui.spacer(),
+        quiet_button(p, "Start tick", fn(_) { @gpui.tick(7L, 250) }),
+        quiet_button(p, "Stop tick", fn(_) { @gpui.tick_stop(7L) }),
+      ],
+      8,
+    ),
+    hbox(
+      [
+        ghost_button(p, "Delay 800ms", fn(_) { @gpui.delay(8L, 800) }),
+        quiet_button(p, "Cancel delay", fn(_) { @gpui.delay_cancel(8L) }),
+        @gpui.spacer(),
+        pill(p, if self.anim_playing { "animating" } else { "idle" }, p.dim),
+      ],
+      8,
+    ),
+    hbox(
+      [
+        ghost_button(p, "Animate", fn(_) {
+          self.anim_playing = true
+          @gpui.animation(9L, 2000, "easeInOut")
+        }),
+        quiet_button(p, "Pause", fn(_) { @gpui.animation_pause(9L) }),
+        quiet_button(p, "Resume", fn(_) { @gpui.animation_resume(9L) }),
+        quiet_button(p, "Stop", fn(_) {
+          self.anim_playing = false
+          @gpui.animation_stop(9L)
+        }),
+      ],
+      8,
+    ),
+    progress_bar(p, (phase * 100.0).to_int()),
+    muted(
+      p,
+      "eased phase " +
+      (phase * 100.0).to_int().to_string() +
+      "% · easeOut(0.5) = " +
+      @gpui.easing_at("easeOut", 0.5).to_string(),
+      11,
+    ),
+  ]).grow(1.0)
+}
+
+///|
 fn App::lab_window(self : App, p : Palette) -> @gpui.Node {
   card(p, [
     section_title(p, "Window events", "options and live events"),
@@ -1229,6 +1841,7 @@ fn App::lab_window(self : App, p : Palette) -> @gpui.Node {
       "menu: " + self.menu_note + " · prompt: " + self.prompt_answer,
       12,
     ),
+    muted(p, "key action: " + self.action_note, 12),
     hbox(
       [
         ghost_button(p, "Focus A", fn(_) { @gpui.focus("focus-a") }),
@@ -1246,6 +1859,194 @@ fn App::lab_window(self : App, p : Palette) -> @gpui.Node {
       8,
     ),
   ]).grow(1.0)
+}
+
+///|
+/// Picks the view for the window whose callback is running.
+pub fn App::window_view(self : App) -> @gpui.Node {
+  match @gpui.window_tag() {
+    "inspector" => self.inspector_view()
+    "palette" => self.palette_view()
+    _ => self.view()
+  }
+}
+
+///|
+/// A floating window that mirrors the main window's live state.
+fn App::inspector_view(self : App) -> @gpui.Node {
+  let p = self.palette()
+  let info = @gpui.window_info()
+  let rows = [
+    section_title(p, "Window", "live geometry"),
+    hbox(
+      [
+        muted(p, "window id", 11),
+        @gpui.spacer(),
+        @gpui.text_view(info.id.to_string()).text_size(12).text_color(p.accent),
+      ],
+      8,
+    ),
+    hbox(
+      [
+        muted(p, "tag", 11),
+        @gpui.spacer(),
+        @gpui.text_view(info.tag).text_size(12).text_color(p.accent),
+      ],
+      8,
+    ),
+    hbox(
+      [
+        muted(p, "bounds", 11),
+        @gpui.spacer(),
+        @gpui.text_view(
+          info.width.to_int().to_string() +
+          "×" +
+          info.height.to_int().to_string(),
+        )
+        .text_size(12)
+        .text_color(p.ink),
+      ],
+      8,
+    ),
+  ]
+  @gpui.div()
+  .flex_col()
+  .w_full()
+  .h_full()
+  .gap(12)
+  .p(16)
+  .overflow_y_scroll()
+  .bg(p.surface)
+  .text_color(p.ink)
+  .child(
+    hbox(
+      [
+        @gpui.text_view("Live inspector")
+        .text_size(16)
+        .font_weight(700)
+        .text_color(p.ink),
+        @gpui.spacer(),
+        pill(p, self.theme, p.accent),
+      ],
+      10,
+    ),
+  )
+  .child(card(p, rows))
+  .child(
+    card(p, [
+      section_title(p, "Shared state", "one App across both windows"),
+      hbox(
+        [
+          pill(p, "counter", p.faint),
+          @gpui.text_view(self.count.to_string())
+          .text_size(13)
+          .text_color(p.ink),
+          @gpui.spacer(),
+          pill(p, "progress", p.faint),
+          @gpui.text_view(self.progress.to_string() + "%")
+          .text_size(13)
+          .text_color(p.ink),
+        ],
+        8,
+      ),
+      hbox(
+        [
+          pill(p, "todos", p.faint),
+          @gpui.text_view(self.open_todos().to_string())
+          .text_size(13)
+          .text_color(p.ink),
+          @gpui.spacer(),
+          pill(p, "accent", p.faint),
+          @gpui.text_view(self.accent).text_size(13).text_color(p.ink),
+        ],
+        8,
+      ),
+    ]),
+  )
+  .child(
+    card(p, [
+      section_title(p, "Own input", "separate window-local handlers"),
+      @gpui.input(
+        self.inspector_note,
+        "Type in the inspector only…",
+        on_change=Some(fn(event) { self.inspector_note = event.value }),
+      )
+      .named("inspector-note")
+      .px(11)
+      .py(7)
+      .bg(p.sunken)
+      .border(1, p.line)
+      .rounded(8),
+      muted(p, "value: " + self.inspector_note, 11),
+    ]),
+  )
+  .child(
+    card(p, [
+      section_title(p, "Own scroll", "separate window-local scroll state"),
+      @gpui.div()
+      .named("inspector-activity")
+      .grow(1.0)
+      .min_h(60)
+      .overflow_y_scroll()
+      .child(vbox(self.log_nodes(p), 6)),
+    ]).grow(1.0),
+  )
+  .child(
+    hbox(
+      [
+        ghost_button(p, "Close window", fn(_) { @gpui.close_window() }),
+        @gpui.spacer(),
+        muted(p, "id " + info.id.to_string(), 11),
+      ],
+      8,
+    ),
+  )
+}
+
+///|
+/// A small popup palette window.
+fn App::palette_view(self : App) -> @gpui.Node {
+  let p = self.palette()
+  @gpui.div()
+  .flex_col()
+  .w_full()
+  .h_full()
+  .gap(12)
+  .p(16)
+  .bg(p.surface)
+  .text_color(p.ink)
+  .child(
+    hbox(
+      [
+        @gpui.text_view("Quick palette")
+        .text_size(15)
+        .font_weight(700)
+        .text_color(p.ink),
+        @gpui.spacer(),
+        pill(p, self.theme, p.accent),
+      ],
+      8,
+    ),
+  )
+  .child(muted(p, "Popup window · changes the main window live", 11))
+  .child(
+    hbox(
+      [
+        ghost_button(p, "Dark", fn(_) { self.set_theme("dark") }),
+        ghost_button(p, "Light", fn(_) { self.set_theme("light") }),
+      ],
+      8,
+    ),
+  )
+  .child(
+    hbox(
+      [
+        ghost_button(p, "Nord", fn(_) { self.set_theme("nord") }),
+        ghost_button(p, "Close", fn(_) { @gpui.close_window() }),
+      ],
+      8,
+    ),
+  )
 }
 
 ///|
