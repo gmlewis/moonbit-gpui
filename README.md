@@ -29,7 +29,9 @@ input events back to MoonBit.
 ## Requirements
 
 - MoonBit with the native backend.
-- A Rust toolchain (`cargo`).
+- A Rust toolchain (`cargo`), Rust 1.100 or newer (gpui 0.3 uses
+  `str::trim_prefix`, stabilized in 1.100). `native/gpui_shim/rust-toolchain.toml`
+  pins the 1.100 channel, so rustup installs it on the first build.
 - macOS for the current link flags (AppKit, Metal, CoreGraphics, ...). The
   shim is portable in principle; the frameworks in `examples/demo/moon.pkg`
   are the macOS set.

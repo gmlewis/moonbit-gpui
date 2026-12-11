@@ -2,10 +2,17 @@
 name = "gpui_shim"
 version = "0.1.0"
 edition = "2021"
+# gpui 0.3's gpui-macros uses `str::trim_prefix`, stabilized in Rust 1.100.
+rust-version = "1.100"
 
 [lib]
 crate-type = ["staticlib"]
 
 [dependencies]
-gpui = { version = "0.2.2", default-features = false, features = ["runtime_shaders", "font-kit"] }
+gpui = { version = "0.3.0", default-features = false, features = ["font-kit"] }
+# gpui 0.3 moved the windowing backends out of the gpui crate; gpui_platform
+# picks the backend for the current target and provides `application()`.
+gpui_platform = { version = "0.3.0", default-features = false, features = ["runtime_shaders", "font-kit"] }
 serde_json = "1"
+# gpui 0.2 re-exported smol::Timer; 0.3 no longer does.
+smol = "2"

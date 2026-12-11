@@ -1,0 +1,3 @@
+# gpui 0.3's gpui-macros uses `str::trim_prefix`, which needs Rust 1.100.
+[toolchain]
+channel = "1.100"

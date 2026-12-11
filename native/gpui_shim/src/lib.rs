@@ -18,22 +18,23 @@ use gpui::{
     actions, anchored, canvas, deferred, div, img, linear_color_stop, linear_gradient,
     pattern_slash, point, px, quad, relative, rgb,
     rgba, size, svg, transparent_black, uniform_list, Action as GpuiAction, AlignItems, AlignSelf,
-    AnyElement, AnyWindowHandle, Animation, AnimationExt, App, Application, AssetSource, Bounds,
-    ClipboardItem, ClickEvent, ColorSpace, Context, Corner, CornersRefinement,
+    Anchor, AnyElement, AnyWindowHandle, Animation, AnimationExt, App, AssetSource, Bounds,
+    ClipboardItem, ClickEvent, ColorSpace, Context, CornersRefinement,
     CursorStyle, DispatchPhase, ElementId, ElementInputHandler, Entity, EntityId,
     EntityInputHandler, FocusHandle, FontStyle, FontWeight,
-    GridLocation, GridPlacement,
+    GridLocation, GridPlacement, GridTemplate, GridTemplateMinSize,
     HighlightStyle, Hsla, ImgResourceLoader, InteractiveElement,
     IntoElement, KeyBinding, KeyDownEvent, Length, Menu, MenuItem, MouseButton, MouseDownEvent,
     MouseMoveEvent, MouseUpEvent, ParentElement, PathPromptOptions,
     PromptButton,
     PromptLevel, Render, ScrollDelta, ScrollHandle, SharedString, Stateful,
     StatefulInteractiveElement, StrikethroughStyle, Styled, StyledText, SystemMenuType,
-    TextOverflow, Timer, TitlebarOptions, UTF16Selection,
+    TextAlign, TextOverflow, TitlebarOptions, UTF16Selection,
     UniformListScrollHandle, UniformListScrollState, UnderlineStyle, Window,
     WindowBackgroundAppearance, WindowBounds, WindowDecorations, WindowKind,
     WindowOptions,
 };
+use smol::Timer;
 use serde_json::{json, Value};
 
 type ViewFn = extern "C" fn(*mut c_void) -> *mut u8;
@@ -443,7 +444,7 @@ fn request_root_notify(cx: &mut App, _window_id: u64) {
 fn display_json(display: &Rc<dyn gpui::PlatformDisplay>) -> Value {
     let bounds = display.bounds();
     json!({
-        "id": u32::from(display.id()),
+        "id": u64::from(display.id()),
         "x": f32::from(bounds.origin.x),
         "y": f32::from(bounds.origin.y),
         "w": f32::from(bounds.size.width),
@@ -509,6 +510,7 @@ fn shadow_value(name: &str) -> Option<Vec<gpui::BoxShadow>> {
         offset: point(px(0.0), px(offset_y)),
         blur_radius: px(blur),
         spread_radius: px(0.0),
+        inset: false,
     }])
 }
 
@@ -611,10 +613,16 @@ fn refine_style(mut style: gpui::StyleRefinement, value: &Value) -> gpui::StyleR
         style.flex_basis = Some(v);
     }
     if let Some(v) = object.get("gridCols").and_then(|v| v.as_u64()) {
-        style.grid_cols = Some(v as u16);
+        style.grid_cols = Some(GridTemplate {
+            repeat: v as u16,
+            min_size: GridTemplateMinSize::Zero,
+        });
     }
     if let Some(v) = object.get("gridRows").and_then(|v| v.as_u64()) {
-        style.grid_rows = Some(v as u16);
+        style.grid_rows = Some(GridTemplate {
+            repeat: v as u16,
+            min_size: GridTemplateMinSize::Zero,
+        });
     }
 
     //
@@ -693,7 +701,7 @@ fn refine_style(mut style: gpui::StyleRefinement, value: &Value) -> gpui::StyleR
         style.background = Some(c.into());
     }
     if let Some(c) = object.get("color").and_then(color) {
-        style.text.get_or_insert_with(Default::default).color = Some(c);
+        style.text.color = Some(c);
     }
     if let Some(c) = object.get("borderColor").and_then(color) {
         style.border_color = Some(c);
@@ -768,7 +776,7 @@ fn refine_style(mut style: gpui::StyleRefinement, value: &Value) -> gpui::StyleR
         "textAlign",
     ];
     if text_keys.iter().any(|key| object.contains_key(*key)) {
-        let text = style.text.get_or_insert_with(Default::default);
+        let text = &mut style.text;
         if let Some(v) = object.get("fontSize").and_then(number) {
             text.font_size = Some(px(v).into());
         }
@@ -866,7 +874,8 @@ fn cursor_style(name: &str) -> CursorStyle {
         "col-resize" => CursorStyle::ResizeColumn,
         "row-resize" => CursorStyle::ResizeRow,
         "default" => CursorStyle::Arrow,
-        "none" => CursorStyle::None,
+        // gpui 0.3 removed CursorStyle::None; there is no hidden-cursor value.
+        "none" => CursorStyle::Arrow,
         _ => CursorStyle::Arrow,
     }
 }
@@ -1179,9 +1188,7 @@ where
         el = el.line_clamp(n as usize);
     }
     if s.get("disableLigatures").and_then(|v| v.as_bool()) == Some(true) {
-        el.text_style()
-            .get_or_insert_with(Default::default)
-            .font_features = Some(gpui::FontFeatures::disable_ligatures());
+        el.text_style().font_features = Some(gpui::FontFeatures::disable_ligatures());
     }
     if let Some(v) = s.get("alignSelf").and_then(|v| v.as_str()) {
         el.style().align_self = match v {
@@ -1194,11 +1201,17 @@ where
     }
     if let Some(v) = s.get("gridCols").and_then(|v| v.as_u64()) {
         el = el.grid();
-        el.style().grid_cols = Some(v as u16);
+        el.style().grid_cols = Some(GridTemplate {
+            repeat: v as u16,
+            min_size: GridTemplateMinSize::Zero,
+        });
     }
     if let Some(v) = s.get("gridRows").and_then(|v| v.as_u64()) {
         el = el.grid();
-        el.style().grid_rows = Some(v as u16);
+        el.style().grid_rows = Some(GridTemplate {
+            repeat: v as u16,
+            min_size: GridTemplateMinSize::Zero,
+        });
     }
     if s.contains_key("colSpan") || s.contains_key("rowSpan") {
         el = el.grid();
@@ -1242,7 +1255,7 @@ where
         || s.contains_key("underlineThickness")
         || s.contains_key("underlineWavy");
     if underline_extra {
-        let text_style = el.text_style().get_or_insert_with(Default::default);
+        let text_style = el.text_style();
         let mut underline = text_style.underline.unwrap_or_default();
         if let Some(c) = s.get("underlineColor").and_then(color) {
             underline.color = Some(c);
@@ -1256,7 +1269,7 @@ where
         text_style.underline = Some(underline);
     }
     if s.contains_key("strikethroughColor") || s.contains_key("strikethroughThickness") {
-        let text_style = el.text_style().get_or_insert_with(Default::default);
+        let text_style = el.text_style();
         let mut strike = text_style.strikethrough.unwrap_or_default();
         if let Some(c) = s.get("strikethroughColor").and_then(color) {
             strike.color = Some(c);
@@ -1422,7 +1435,10 @@ fn animation_of(node: &Value) -> Option<Animation> {
     Some(Animation {
         duration: Duration::from_millis(duration_ms.max(1.0) as u64),
         oneshot: !pulse,
+        synced: false,
         easing: easing(ease),
+        max_fps: None,
+        steps: None,
     })
 }
 
@@ -1622,7 +1638,7 @@ fn build_node(
                     out
                 },
             )
-            .track_scroll(handle)
+            .track_scroll(&handle)
             .size_full();
             let mut wrapper: Stateful<gpui::Div> = div()
                 .id(ElementId::Name(id.into()))
@@ -1714,6 +1730,8 @@ fn build_node(
                                     let _ = shaped.paint(
                                         origin,
                                         px(size * 1.3),
+                                        TextAlign::Left,
+                                        None,
                                         window,
                                         cx,
                                     );
@@ -1881,10 +1899,10 @@ fn build_node(
                 element = element.position(point(px(x as f32), px(y as f32)));
             }
             element = element.anchor(match data.get("corner").and_then(|v| v.as_str()) {
-                Some("topRight") => Corner::TopRight,
-                Some("bottomLeft") => Corner::BottomLeft,
-                Some("bottomRight") => Corner::BottomRight,
-                _ => Corner::TopLeft,
+                Some("topRight") => Anchor::TopRight,
+                Some("bottomLeft") => Anchor::BottomLeft,
+                Some("bottomRight") => Anchor::BottomRight,
+                _ => Anchor::TopLeft,
             });
             if data.get("snap").and_then(|v| v.as_bool()).unwrap_or(true) {
                 element = element.snap_to_window();
@@ -2030,6 +2048,13 @@ fn build_node(
                                         modifier_json(&m.down.modifiers),
                                     ),
                                     ClickEvent::Keyboard(_) => (0, 0.0, 0.0, 1, Value::Null),
+                                    ClickEvent::Touch(t) => (
+                                        0,
+                                        f32::from(t.position.x),
+                                        f32::from(t.position.y),
+                                        t.tap_count,
+                                        Value::Null,
+                                    ),
                                 };
                                 dispatch_event(
                                     window_id,
@@ -2094,7 +2119,7 @@ fn build_node(
                         }
                         "scroll" => {
                             let id = id.clone();
-                            el = el.on_scroll_wheel(move |event, window, cx| {
+                            el = el.on_scroll(move |event, window, cx| {
                                 let (dx, dy) = match event.delta {
                                     ScrollDelta::Pixels(point) => (f32::from(point.x), f32::from(point.y)),
                                     ScrollDelta::Lines(point) => (point.x, point.y),
@@ -3171,7 +3196,7 @@ impl Render for TextInput {
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, event: &MouseDownEvent, window, cx| {
-                    window.focus(&this.focus);
+                    window.focus(&this.focus, cx);
                     let index = this
                         .index_for_point(event.position, window)
                         .unwrap_or_else(|| this.value.len());
@@ -3349,7 +3374,7 @@ impl Render for Root {
         });
         if !self.focused {
             self.focused = true;
-            window.focus(&self.focus);
+            window.focus(&self.focus, cx);
         }
         if !self.close_registered {
             self.close_registered = true;
@@ -3402,9 +3427,9 @@ impl Render for Root {
                 let _guard = WindowCtx::enter(window_id);
                 if event.keystroke.key == "tab" && !event.keystroke.modifiers.platform {
                     if event.keystroke.modifiers.shift {
-                        window.focus_prev();
+                        window.focus_prev(cx);
                     } else {
-                        window.focus_next();
+                        window.focus_next(cx);
                     }
                 }
                 dispatch_event(
@@ -3712,12 +3737,12 @@ thread_local! {
     static KEY_NAMES: RefCell<HashMap<usize, String>> = RefCell::new(HashMap::new());
 }
 
-fn valid_stroke(stroke: &str) -> bool {
-    gpui::Keystroke::parse(stroke).is_ok()
+fn valid_stroke(cx: &App, stroke: &str) -> bool {
+    gpui::Keystroke::parse_with_os(stroke, cx.platform_info().os).is_ok()
 }
 
 /// Parses `cmd-s=save; cmd-o=open` into `(slot, name, stroke)` triples.
-fn parse_key_spec(spec: &str) -> Vec<(usize, String, String)> {
+fn parse_key_spec(cx: &App, spec: &str) -> Vec<(usize, String, String)> {
     let mut result = Vec::new();
     for entry in spec.split(';') {
         let entry = entry.trim();
@@ -3726,7 +3751,7 @@ fn parse_key_spec(spec: &str) -> Vec<(usize, String, String)> {
         };
         let stroke = stroke.trim();
         let name = name.trim();
-        if stroke.is_empty() || name.is_empty() || !valid_stroke(stroke) {
+        if stroke.is_empty() || name.is_empty() || !valid_stroke(cx, stroke) {
             continue;
         }
         let existing = KEY_NAMES.with(|names| {
@@ -3755,18 +3780,18 @@ fn parse_key_spec(spec: &str) -> Vec<(usize, String, String)> {
     result
 }
 macro_rules! menu_action_binding {
-    ($slot:expr, $stroke:expr; $($ty:ident => $index:expr),* $(,)?) => {
+    ($cx:expr, $slot:expr, $stroke:expr; $($ty:ident => $index:expr),* $(,)?) => {
         match $slot {
-            $($index => Some(KeyBinding::new($stroke, $ty, None)),)*
+            $($index => KeyBinding::load($stroke, Box::new($ty), None, false, None, $cx).ok(),)*
             _ => None,
         }
     };
 }
 
 /// A key binding for a menu item slot. Menu slots are 0..32.
-fn menu_binding(slot: usize, stroke: &str) -> Option<KeyBinding> {
+fn menu_binding(cx: &App, slot: usize, stroke: &str) -> Option<KeyBinding> {
     menu_action_binding!(
-        slot, stroke;
+        cx, slot, stroke;
         Menu0 => 0, Menu1 => 1, Menu2 => 2, Menu3 => 3, Menu4 => 4, Menu5 => 5,
         Menu6 => 6, Menu7 => 7, Menu8 => 8, Menu9 => 9, Menu10 => 10, Menu11 => 11,
         Menu12 => 12, Menu13 => 13, Menu14 => 14, Menu15 => 15, Menu16 => 16,
@@ -3777,18 +3802,23 @@ fn menu_binding(slot: usize, stroke: &str) -> Option<KeyBinding> {
 }
 
 macro_rules! key_action_binding {
-    ($slot:expr, $stroke:expr; $($ty:ident => $index:expr),* $(,)?) => {
+    ($cx:expr, $slot:expr, $stroke:expr; $($ty:ident => $index:expr),* $(,)?) => {
         match $slot {
-            $($index => Some(KeyBinding::new($stroke, $ty, None)),)*
+            $($index => KeyBinding::load($stroke, Box::new($ty), None, false, None, $cx).ok(),)*
             _ => None,
         }
     };
 }
 
 macro_rules! scoped_key_action_binding {
-    ($slot:expr, $stroke:expr, $context:expr; $($ty:ident => $index:expr),* $(,)?) => {
+    ($cx:expr, $slot:expr, $stroke:expr, $context:expr; $($ty:ident => $index:expr),* $(,)?) => {
         match $slot {
-            $($index => Some(KeyBinding::new($stroke, $ty, Some($context))),)*
+            $($index => {
+                let predicate = gpui::KeyBindingContextPredicate::parse($context)
+                    .ok()
+                    .map(Rc::new);
+                KeyBinding::load($stroke, Box::new($ty), predicate, false, None, $cx).ok()
+            },)*
             _ => None,
         }
     };
@@ -3796,9 +3826,14 @@ macro_rules! scoped_key_action_binding {
 
 /// A focus-context-scoped key binding. The context comes from the focused
 /// node's `keyContext` style, so the same stroke can mean different actions.
-fn scoped_key_binding(slot: usize, stroke: &str, context: &str) -> Option<KeyBinding> {
+fn scoped_key_binding(
+    cx: &App,
+    slot: usize,
+    stroke: &str,
+    context: &str,
+) -> Option<KeyBinding> {
     scoped_key_action_binding!(
-        slot, stroke, context;
+        cx, slot, stroke, context;
         KeyAction0 => 0, KeyAction1 => 1, KeyAction2 => 2, KeyAction3 => 3,
         KeyAction4 => 4, KeyAction5 => 5, KeyAction6 => 6, KeyAction7 => 7,
         KeyAction8 => 8, KeyAction9 => 9, KeyAction10 => 10, KeyAction11 => 11,
@@ -3819,9 +3854,9 @@ fn scoped_key_binding(slot: usize, stroke: &str, context: &str) -> Option<KeyBin
 }
 
 /// A key binding for a named app action slot. Slots are 0..64.
-fn key_binding(slot: usize, stroke: &str) -> Option<KeyBinding> {
+fn key_binding(cx: &App, slot: usize, stroke: &str) -> Option<KeyBinding> {
     key_action_binding!(
-        slot, stroke;
+        cx, slot, stroke;
         KeyAction0 => 0, KeyAction1 => 1, KeyAction2 => 2, KeyAction3 => 3,
         KeyAction4 => 4, KeyAction5 => 5, KeyAction6 => 6, KeyAction7 => 7,
         KeyAction8 => 8, KeyAction9 => 9, KeyAction10 => 10, KeyAction11 => 11,
@@ -3841,7 +3876,7 @@ fn key_binding(slot: usize, stroke: &str) -> Option<KeyBinding> {
     )
 }
 
-fn menu_from_json(value: &Value, bindings: &mut Vec<KeyBinding>) -> Menu {
+fn menu_from_json(cx: &App, value: &Value, bindings: &mut Vec<KeyBinding>) -> Menu {
     let name = value
         .get("name")
         .and_then(|v| v.as_str())
@@ -3854,7 +3889,7 @@ fn menu_from_json(value: &Value, bindings: &mut Vec<KeyBinding>) -> Menu {
                 Some("separator") => items.push(MenuItem::separator()),
                 Some("submenu") => {
                     if let Some(menu) = item.get("menu") {
-                        items.push(MenuItem::submenu(menu_from_json(menu, bindings)));
+                        items.push(MenuItem::submenu(menu_from_json(cx, menu, bindings)));
                     }
                 }
                 Some("services") => {
@@ -3872,8 +3907,8 @@ fn menu_from_json(value: &Value, bindings: &mut Vec<KeyBinding>) -> Menu {
                     let label = item.get("label").and_then(|v| v.as_str()).unwrap_or("");
                     let index = item.get("id").and_then(|v| v.as_u64()).unwrap_or(0) as usize;
                     if let Some(keys) = item.get("keys").and_then(|v| v.as_str()) {
-                        if valid_stroke(keys) {
-                            if let Some(binding) = menu_binding(index, keys) {
+                        if valid_stroke(cx, keys) {
+                            if let Some(binding) = menu_binding(cx, index, keys) {
                                 bindings.push(binding);
                             }
                         }
@@ -3882,6 +3917,8 @@ fn menu_from_json(value: &Value, bindings: &mut Vec<KeyBinding>) -> Menu {
                         name: SharedString::from(label.to_owned()),
                         action: menu_action(index),
                         os_action: None,
+                        checked: false,
+                        disabled: false,
                     });
                 }
             }
@@ -3890,6 +3927,7 @@ fn menu_from_json(value: &Value, bindings: &mut Vec<KeyBinding>) -> Menu {
     Menu {
         name: name.into(),
         items,
+        disabled: false,
     }
 }
 
@@ -4028,7 +4066,7 @@ fn drain_actions(window_id: u64, window: &mut Window, cx: &mut App) {
                     let mut bindings = Vec::new();
                     let parsed: Vec<Menu> = menus
                         .iter()
-                        .map(|menu| menu_from_json(menu, &mut bindings))
+                        .map(|menu| menu_from_json(cx, menu, &mut bindings))
                         .collect();
                     if !bindings.is_empty() {
                         cx.bind_keys(bindings);
@@ -4038,8 +4076,8 @@ fn drain_actions(window_id: u64, window: &mut Window, cx: &mut App) {
             }
             Action::BindKeys(spec) => {
                 let mut bindings = Vec::new();
-                for (slot, _name, stroke) in parse_key_spec(&spec) {
-                    if let Some(binding) = key_binding(slot, &stroke) {
+                for (slot, _name, stroke) in parse_key_spec(cx, &spec) {
+                    if let Some(binding) = key_binding(cx, slot, &stroke) {
                         bindings.push(binding);
                     }
                 }
@@ -4052,8 +4090,8 @@ fn drain_actions(window_id: u64, window: &mut Window, cx: &mut App) {
                     continue;
                 }
                 let mut bindings = Vec::new();
-                for (slot, _name, stroke) in parse_key_spec(&spec) {
-                    if let Some(binding) = scoped_key_binding(slot, &stroke, &context) {
+                for (slot, _name, stroke) in parse_key_spec(cx, &spec) {
+                    if let Some(binding) = scoped_key_binding(cx, slot, &stroke, &context) {
                         bindings.push(binding);
                     }
                 }
@@ -4158,24 +4196,24 @@ fn drain_actions(window_id: u64, window: &mut Window, cx: &mut App) {
             Action::Focus(target, id) => {
                 let handle = FOCUS.with(|map| map.borrow().get(&(target, id)).cloned());
                 if let Some(handle) = handle {
-                    with_target(cx, target, window_id, window, |w, _cx| w.focus(&handle));
+                    with_target(cx, target, window_id, window, |w, cx| w.focus(&handle, cx));
                 }
             }
             Action::FocusNext(target) => {
-                with_target(cx, target, window_id, window, |w, _cx| w.focus_next());
+                with_target(cx, target, window_id, window, |w, cx| w.focus_next(cx));
             }
             Action::FocusPrevious(target) => {
-                with_target(cx, target, window_id, window, |w, _cx| w.focus_prev());
+                with_target(cx, target, window_id, window, |w, cx| w.focus_prev(cx));
             }
             Action::Blur(target) => {
-                with_target(cx, target, window_id, window, |w, _cx| w.blur());
+                with_target(cx, target, window_id, window, |w, cx| w.blur(cx));
             }
             Action::ScrollTo(target, id, x, y) => {
                 let handle = SCROLL.with(|map| map.borrow().get(&(target, id.clone())).cloned());
                 if let Some(handle) = handle {
                     let max = handle.max_offset();
-                    let x = x.clamp(0.0, f32::from(max.width).max(0.0));
-                    let y = y.clamp(0.0, f32::from(max.height).max(0.0));
+                    let x = x.clamp(0.0, f32::from(max.x).max(0.0));
+                    let y = y.clamp(0.0, f32::from(max.y).max(0.0));
                     handle.set_offset(point(px(-x), px(-y)));
                     with_target(cx, target, window_id, window, |w, _cx| {
                         let target = target;
@@ -4195,7 +4233,7 @@ fn drain_actions(window_id: u64, window: &mut Window, cx: &mut App) {
                     });
                     let state = handle.0.borrow();
                     let row_height = list_row_height(&state, count);
-                    let max_y = f32::from(state.base_handle.max_offset().height).max(0.0);
+                    let max_y = f32::from(state.base_handle.max_offset().y).max(0.0);
                     let y = (index as f32 * row_height).min(max_y);
                     state.base_handle.set_offset(point(px(0.0), px(-y)));
                 }
@@ -4537,7 +4575,7 @@ fn start_application(
     let _ = (title, width, height);
     VIEW.with(|slot| slot.set(Some((view, view_data))));
     EVENT.with(|slot| slot.set(Some((event, event_data))));
-    Application::new()
+    gpui_platform::application()
         .with_assets(FsAssets)
         .run(move |cx: &mut App| {
             menu_listeners!(
@@ -4568,7 +4606,7 @@ fn start_application(
                 KeyAction56 => 56, KeyAction57 => 57, KeyAction58 => 58, KeyAction59 => 59,
                 KeyAction60 => 60, KeyAction61 => 61, KeyAction62 => 62, KeyAction63 => 63,
             );
-            cx.on_window_closed(|cx| {
+            cx.on_window_closed(|cx, _window_id| {
                 if cx.windows().is_empty() {
                     cx.quit();
                 }
@@ -5126,8 +5164,8 @@ pub extern "C" fn gpui_scroll_extent(id: *const u8) -> *mut u8 {
             let offset = handle.offset();
             let view_width = f32::from(bounds.size.width).max(0.0);
             let view_height = f32::from(bounds.size.height).max(0.0);
-            let max_x = f32::from(max.width).max(0.0);
-            let max_y = f32::from(max.height).max(0.0);
+            let max_x = f32::from(max.x).max(0.0);
+            let max_y = f32::from(max.y).max(0.0);
             json!({
                 "x": -f32::from(offset.x),
                 "y": -f32::from(offset.y),
