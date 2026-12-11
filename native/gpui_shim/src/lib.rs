@@ -3594,7 +3594,7 @@ actions!(
         KeyAction43, KeyAction44, KeyAction45, KeyAction46, KeyAction47, KeyAction48,
         KeyAction49, KeyAction50, KeyAction51, KeyAction52, KeyAction53, KeyAction54,
         KeyAction55, KeyAction56, KeyAction57, KeyAction58, KeyAction59, KeyAction60,
-        KeyAction61, KeyAction62, KeyAction63
+        KeyAction61, KeyAction62, KeyAction63, Quit,
     ]
 );
 
@@ -4662,6 +4662,14 @@ fn start_application(
                 KeyAction56 => 56, KeyAction57 => 57, KeyAction58 => 58, KeyAction59 => 59,
                 KeyAction60 => 60, KeyAction61 => 61, KeyAction62 => 62, KeyAction63 => 63,
             );
+            // Default quit shortcut: ⌘Q quits the app, like every Mac app.
+            // Apps can override this by binding their own `cmd-q` (later
+            // registrations win at equal specificity) — e.g. to show an
+            // "unsaved changes" flow first.
+            cx.bind_keys([KeyBinding::new("cmd-q", Quit, None)]);
+            cx.on_action(|_: &Quit, cx: &mut App| {
+                cx.quit();
+            });
             cx.on_window_closed(|cx, _window_id| {
                 if cx.windows().is_empty() {
                     cx.quit();

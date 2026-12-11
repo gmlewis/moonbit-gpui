@@ -360,6 +360,14 @@ The root owns a GPUI `FocusHandle`, so app-level keys arrive as
 `bind_keys` installs GPUI key bindings that dispatch `keyAction` events; menu
 items with `keys` display and fire their macOS shortcut.
 
+**⌘Q quits the app out of the box.** The shim binds `cmd-q` to a built-in
+quit action at startup, so every app gets standard Mac behavior for free.
+Apps that want to intercept it (e.g. to confirm unsaved changes) can bind
+their own `cmd-q` — later registrations take precedence over the built-in —
+and to keep the app from quitting, don't call `quit()` from your handler and
+instead veto with `set_close_veto` if needed. (Note the built-in quit is not
+affected by `set_close_veto`, matching macOS ⌘Q semantics.)
+
 `input` is a single-line field. `editor` is a multi-line field. Both use
 GPUI's `EntityInputHandler`/`ElementInputHandler` path and support IME
 composition, click-to-place caret, drag selection (including outside the
