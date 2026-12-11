@@ -40,6 +40,12 @@ pub struct App {
   mut toast : String
   mut font_scale : Int32
   mut key_log : String
+  mut dropped : String
+  mut last_focus : String
+  mut resize_note : String
+  mut prompt_answer : String
+  mut menu_note : String
+  mut show_activity : Bool
 }
 
 ///|
@@ -66,6 +72,12 @@ pub fn App::new() -> App {
     toast: "",
     font_scale: 0,
     key_log: "",
+    dropped: "",
+    last_focus: "",
+    resize_note: "unchanged",
+    prompt_answer: "none",
+    menu_note: "none",
+    show_activity: true,
   }
 }
 
@@ -300,6 +312,50 @@ pub fn App::tick(self : App) -> Unit {
     self.timer_ms = self.timer_ms + 100
     @gpui.after(100UL, 1L)
   }
+}
+
+///|
+/// The menu bar. The first entry becomes the macOS application menu.
+pub fn App::menus(self : App) -> Array[@gpui.Menu] {
+  let check = if self.show_activity { "✓ " } else { "   " }
+  [
+    @gpui.menu("Demo", [
+      @gpui.menu_action("About", 0),
+      @gpui.menu_action(check + "Activity log", 1),
+      @gpui.menu_separator(),
+      @gpui.menu_action("Quit", 2),
+    ]),
+    @gpui.menu("View", [
+      @gpui.menu_submenu(
+        @gpui.menu("Theme", [
+          @gpui.menu_action("Dark", 3),
+          @gpui.menu_action("Light", 4),
+          @gpui.menu_action("Nord", 5),
+        ]),
+      ),
+    ]),
+  ]
+}
+
+///|
+/// Installs the menu bar, reflecting the current check state.
+pub fn App::install_menus(self : App) -> Unit {
+  @gpui.set_menus(self.menus())
+}
+
+///|
+pub fn App::dropped_payload(self : App, event : @gpui.Event) -> Unit {
+  let text = event.payload_text()
+  self.dropped = text
+  self.log("dropped: " + text)
+  self.toast = "Dropped “" + text + "”"
+}
+
+///|
+pub fn App::note_resize(self : App, event : @gpui.Event) -> Unit {
+  self.resize_note = event.width.to_int().to_string() +
+    " × " +
+    event.height.to_int().to_string()
 }
 
 ///|

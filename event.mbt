@@ -19,6 +19,13 @@ pub struct Event {
   alt : Bool
   cmd : Bool
   timer_id : Int64
+  menu_id : Int32
+  prompt_id : Int64
+  answer : Int32
+  width : Double
+  height : Double
+  focused_id : String
+  payload : String
 }
 
 ///|
@@ -41,6 +48,13 @@ pub fn Event::from_json(source : String) -> Event {
     alt: false,
     cmd: false,
     timer_id: 0L,
+    menu_id: 0,
+    prompt_id: 0L,
+    answer: 0,
+    width: 0.0,
+    height: 0.0,
+    focused_id: "",
+    payload: "",
   }
   let json = @json.parse(source) catch { _ => return event }
   match json {
@@ -48,6 +62,10 @@ pub fn Event::from_json(source : String) -> Event {
       let modifiers = match fields.get("modifiers") {
         Some(@json.Json::Object(m)) => m
         _ => Map([])
+      }
+      let payload = match fields.get("payload") {
+        Some(json) => json.stringify()
+        None => ""
       }
       {
         id: string_field(fields, "id"),
@@ -66,6 +84,13 @@ pub fn Event::from_json(source : String) -> Event {
         alt: bool_field(modifiers, "alt"),
         cmd: bool_field(modifiers, "cmd"),
         timer_id: int64_field(fields, "timerId"),
+        menu_id: int_field(fields, "menuId"),
+        prompt_id: int64_field(fields, "promptId"),
+        answer: int_field(fields, "answer"),
+        width: double_field(fields, "width"),
+        height: double_field(fields, "height"),
+        focused_id: string_field(fields, "focusedId"),
+        payload,
       }
     }
     _ => event
@@ -88,6 +113,26 @@ pub fn Event::target(self : Event) -> String {
 /// True for a command modifier (Command on macOS, Ctrl elsewhere).
 pub fn Event::command(self : Event) -> Bool {
   self.cmd || self.ctrl
+}
+
+///|
+/// The JSON payload of a drop event.
+pub fn Event::payload_json(self : Event) -> @json.Json {
+  if self.payload == "" {
+    return @json.Json::null()
+  }
+  @json.parse(self.payload) catch {
+    _ => @json.Json::null()
+  }
+}
+
+///|
+/// The payload of a drop event when it is a JSON string, else its raw JSON.
+pub fn Event::payload_text(self : Event) -> String {
+  match self.payload_json() {
+    @json.Json::String(s) => s
+    _ => self.payload
+  }
 }
 
 ///|

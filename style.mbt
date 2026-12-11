@@ -278,6 +278,12 @@ pub fn Style::border_dashed(self : Style) -> Unit {
 }
 
 ///|
+/// Sets the border color without touching the width.
+pub fn Style::border_color(self : Style, color : String) -> Unit {
+  self.text("borderColor", color)
+}
+
+///|
 pub fn Style::rounded(self : Style, radius : Int32) -> Unit {
   self.px("borderRadius", radius)
 }
@@ -385,6 +391,186 @@ pub fn Style::hover_color(self : Style, color : String) -> Unit {
 ///|
 pub fn Style::active_bg(self : Style, color : String) -> Unit {
   self.text("activeBackground", color)
+}
+
+// ---------------------------------------------------------------------------
+// Rich text, focus, cursors, borders, gradients, animation
+// ---------------------------------------------------------------------------
+
+///|
+/// Sets a boolean property.
+pub fn Style::bool(self : Style, key : String, value : Bool) -> Unit {
+  self.set(key, @json.Json::boolean(value))
+}
+
+///|
+/// Marks the element focusable by `tab_index` and tab navigation.
+pub fn Style::focusable(self : Style, value : Bool) -> Unit {
+  self.bool("focusable", value)
+}
+
+///|
+/// Sets the element's position in the tab order.
+pub fn Style::tab_index(self : Style, value : Int32) -> Unit {
+  self.px("tabIndex", value)
+}
+
+///|
+/// Includes the element in tab navigation.
+pub fn Style::tab_stop(self : Style, value : Bool) -> Unit {
+  self.bool("tabStop", value)
+}
+
+///|
+/// A border drawn while the element has keyboard focus.
+pub fn Style::focus_ring(self : Style, color : String, width : Int32) -> Unit {
+  self.text("focusRingColor", color)
+  self.px("focusRingWidth", width)
+}
+
+///|
+pub fn Style::font_family(self : Style, name : String) -> Unit {
+  self.text("fontFamily", name)
+}
+
+///|
+pub fn Style::italic(self : Style) -> Unit {
+  self.bool("italic", true)
+}
+
+///|
+pub fn Style::underline(self : Style) -> Unit {
+  self.bool("underline", true)
+}
+
+///|
+pub fn Style::strikethrough(self : Style) -> Unit {
+  self.bool("strikethrough", true)
+}
+
+///|
+/// Truncates text after `lines` lines.
+pub fn Style::line_clamp(self : Style, lines : Int32) -> Unit {
+  self.px("lineClamp", lines)
+}
+
+///|
+/// Turns off OpenType `calt` ligatures for the text.
+pub fn Style::disable_ligatures(self : Style) -> Unit {
+  self.bool("disableLigatures", true)
+}
+
+///|
+/// Sets a cursor style: `pointer`, `text`, `crosshair`, `grab`, `grabbing`,
+/// `move`, `not-allowed`, `ew-resize`, `ns-resize`, `col-resize`,
+/// `row-resize`, `default`, or `none`.
+pub fn Style::cursor(self : Style, kind : String) -> Unit {
+  self.text("cursor", kind)
+}
+
+///|
+/// A per-side border width.
+pub fn Style::border_top(self : Style, width : Int32) -> Unit {
+  self.px("borderTopWidth", width)
+}
+
+///|
+pub fn Style::border_right(self : Style, width : Int32) -> Unit {
+  self.px("borderRightWidth", width)
+}
+
+///|
+pub fn Style::border_bottom(self : Style, width : Int32) -> Unit {
+  self.px("borderBottomWidth", width)
+}
+
+///|
+pub fn Style::border_left(self : Style, width : Int32) -> Unit {
+  self.px("borderLeftWidth", width)
+}
+
+///|
+/// A two-stop linear gradient background in degrees.
+pub fn Style::bg_gradient(
+  self : Style,
+  angle : Double,
+  from_color : String,
+  to_color : String,
+) -> Unit {
+  let stops = [
+    @json.Json::object(
+      [
+        ("color", @json.Json::string(from_color)),
+        ("position", @json.Json::number(0.0)),
+      ]
+      |> Map::from_array,
+    ),
+    @json.Json::object(
+      [
+        ("color", @json.Json::string(to_color)),
+        ("position", @json.Json::number(1.0)),
+      ]
+      |> Map::from_array,
+    ),
+  ]
+  self.set(
+    "backgroundGradient",
+    @json.Json::object(
+      [
+        ("angle", @json.Json::number(angle)),
+        ("stops", @json.Json::array(stops)),
+      ]
+      |> Map::from_array,
+    ),
+  )
+}
+
+///|
+/// Fades/scales opacity from `from` to `to` once over `duration_ms`.
+pub fn Style::animate_opacity(
+  self : Style,
+  from : Double,
+  to : Double,
+  duration_ms : Int32,
+  easing : String,
+) -> Unit {
+  self.set(
+    "animation",
+    @json.Json::object(
+      [
+        ("fromOpacity", @json.Json::number(from)),
+        ("toOpacity", @json.Json::number(to)),
+        ("durationMs", @json.Json::number(duration_ms.to_double())),
+        ("easing", @json.Json::string(easing)),
+        ("pulse", @json.Json::boolean(false)),
+      ]
+      |> Map::from_array,
+    ),
+  )
+}
+
+///|
+/// Pulses opacity between `from` and `to`, looping over `duration_ms`.
+pub fn Style::pulse_opacity(
+  self : Style,
+  from : Double,
+  to : Double,
+  duration_ms : Int32,
+  easing : String,
+) -> Unit {
+  self.set(
+    "animation",
+    @json.Json::object(
+      [
+        ("fromOpacity", @json.Json::number(from)),
+        ("toOpacity", @json.Json::number(to)),
+        ("durationMs", @json.Json::number(duration_ms.to_double())),
+        ("easing", @json.Json::string(easing)),
+        ("pulse", @json.Json::boolean(true)),
+      ]
+      |> Map::from_array,
+    ),
+  )
 }
 
 ///|

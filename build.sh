@@ -8,4 +8,4 @@ cd "$(dirname "$0")"
 (cd native/gpui_shim && cargo build --release)
 
 rm -rf _build/native
-moon build --target native "$@"
+moon build "$@"

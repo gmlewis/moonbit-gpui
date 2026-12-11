@@ -34,15 +34,25 @@ pub struct App {
   mut toast : String
   mut font_scale : Int32
   mut key_log : String
+  mut dropped : String
+  mut last_focus : String
+  mut resize_note : String
+  mut prompt_answer : String
+  mut menu_note : String
+  mut show_activity : Bool
 }
 pub fn App::accent_color(Self) -> String
 pub fn App::add_todo(Self) -> Unit
 pub fn App::cycle_theme(Self) -> Unit
 pub fn App::delete_todo(Self, Int32) -> Unit
+pub fn App::dropped_payload(Self, @gpui.Event) -> Unit
 pub fn App::filtered(Self) -> Array[(Int32, Todo)]
+pub fn App::install_menus(Self) -> Unit
 pub fn App::lap(Self) -> Unit
 pub fn App::log(Self, String) -> Unit
+pub fn App::menus(Self) -> Array[@gpui.Menu]
 pub fn App::new() -> Self
+pub fn App::note_resize(Self, @gpui.Event) -> Unit
 pub fn App::nudge_progress(Self, Int32) -> Unit
 pub fn App::open_todos(Self) -> Int32
 pub fn App::palette(Self) -> Palette

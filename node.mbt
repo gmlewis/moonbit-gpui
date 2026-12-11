@@ -15,8 +15,10 @@ pub struct Node {
   tag : String
   value : String
   placeholder : String
+  mut named : String
   mut data : @json.Json
   mut style : Style
+  mut drag : @json.Json
   events : Array[(String, (Event) -> Unit)]
   children : Array[Node]
 }
@@ -29,8 +31,10 @@ pub fn el(tag : String) -> Node {
     tag,
     value: "",
     placeholder: "",
+    named: "",
     data: @json.Json::null(),
     style: Style::new(),
+    drag: @json.Json::null(),
     events: [],
     children: [],
   }
@@ -44,8 +48,10 @@ pub fn text(value : String) -> Node {
     tag: "",
     value,
     placeholder: "",
+    named: "",
     data: @json.Json::null(),
     style: Style::new(),
+    drag: @json.Json::null(),
     events: [],
     children: [],
   }
@@ -64,6 +70,14 @@ pub fn text_view(value : String) -> Node {
 }
 
 ///|
+/// A full-width text paragraph that wraps and can shrink inside a column.
+/// Use this instead of `text_view` for long prose; short labels should keep
+/// their intrinsic width.
+pub fn paragraph(value : String) -> Node {
+  div().w_full().min_w(0).child(text(value))
+}
+
+///|
 /// A single-line text field with a real GPUI focus handle and cursor.
 pub fn input(
   value : String,
@@ -76,8 +90,10 @@ pub fn input(
     tag: "",
     value,
     placeholder,
+    named: "",
     data: @json.Json::null(),
     style: Style::new(),
+    drag: @json.Json::null(),
     events: [],
     children: [],
   }
@@ -107,6 +123,43 @@ pub fn image(src : String, width~ : Int32 = 0, height~ : Int32 = 0) -> Node {
 }
 
 ///|
+/// A tinted SVG image from a local path.
+pub fn svg(
+  src : String,
+  color~ : String = "#ededed",
+  width~ : Int32 = 0,
+  height~ : Int32 = 0,
+) -> Node {
+  let node = el("svg")
+  node.data = @json.Json::string(src)
+  node.text_color(color) |> ignore
+  if width > 0 {
+    node.w(width) |> ignore
+  }
+  if height > 0 {
+    node.h(height) |> ignore
+  }
+  node
+}
+
+///|
+/// A virtualized fixed-height list. Only visible rows are built, by calling
+/// `rows(index)` for each visible index. The key must stay stable across
+/// frames; `scroll_to_index` and `list_offset` use it.
+pub fn list(key : String, count : Int32, rows : (Int32) -> Node) -> Node {
+  list_builders.set(key, rows)
+  let node = el("list")
+  node.data = @json.Json::object(
+    [
+      ("key", @json.Json::string(key)),
+      ("count", @json.Json::number(count.to_double())),
+    ]
+    |> Map::from_array,
+  )
+  node
+}
+
+///|
 /// One custom-paint instruction. Coordinates are fractions of the canvas.
 pub struct CanvasOp {
   kind : String
@@ -116,6 +169,8 @@ pub struct CanvasOp {
   h : Double
   color : String
   radius : Double
+  text : String
+  size : Double
 }
 
 ///|
@@ -127,7 +182,7 @@ pub fn canvas_rect(
   color : String,
   radius~ : Double = 0.0,
 ) -> CanvasOp {
-  { kind: "rect", x, y, w, h, color, radius, }
+  { kind: "rect", x, y, w, h, color, radius, text: "", size: 0.0, }
 }
 
 ///|
@@ -145,7 +200,46 @@ pub fn canvas_circle(
     h: r * 2.0,
     color,
     radius: r,
+    text: "",
+    size: 0.0,
   }
+}
+
+///|
+/// A line from `(x1, y1)` to `(x2, y2)`, in fractions of the canvas box.
+/// `thickness` is a fraction of the canvas height.
+pub fn canvas_line(
+  x1 : Double,
+  y1 : Double,
+  x2 : Double,
+  y2 : Double,
+  color : String,
+  thickness~ : Double = 0.002,
+) -> CanvasOp {
+  {
+    kind: "line",
+    x: x1,
+    y: y1,
+    w: x2,
+    h: y2,
+    color,
+    radius: thickness,
+    text: "",
+    size: 0.0,
+  }
+}
+
+///|
+/// A single line of text at `(x, y)` in fractions of the canvas box.
+/// `size` is an absolute pixel font size.
+pub fn canvas_text(
+  x : Double,
+  y : Double,
+  text : String,
+  color : String,
+  size~ : Double = 12.0,
+) -> CanvasOp {
+  { kind: "text", x, y, w: 0.0, h: 0.0, color, radius: 0.0, text, size, }
 }
 
 ///|
@@ -159,6 +253,8 @@ fn CanvasOp::to_json(self : CanvasOp) -> @json.Json {
       ("h", @json.Json::number(self.h)),
       ("color", @json.Json::string(self.color)),
       ("radius", @json.Json::number(self.radius)),
+      ("text", @json.Json::string(self.text)),
+      ("size", @json.Json::number(self.size)),
     ]
     |> Map::from_array,
   )
@@ -207,6 +303,14 @@ pub fn Node::children(self : Node, children : Array[Node]) -> Node {
   for child in children {
     self.children.push(child)
   }
+  self
+}
+
+///|
+/// Gives the node a stable, app-chosen id. Use it with `focus`, `scroll_to`,
+/// and to keep event ids readable. Ids must be unique in the tree.
+pub fn Node::named(self : Node, id : String) -> Node {
+  self.named = id
   self
 }
 
@@ -263,6 +367,49 @@ pub fn Node::on_key_down(self : Node, handler : (Event) -> Unit) -> Node {
 /// A key-up handler.
 pub fn Node::on_key_up(self : Node, handler : (Event) -> Unit) -> Node {
   self.on("keyUp", handler)
+}
+
+///|
+/// A drop handler; the dragged payload is in `event.payload_json()`.
+pub fn Node::on_drop(self : Node, handler : (Event) -> Unit) -> Node {
+  self.on("drop", handler)
+}
+
+///|
+/// Called when this node receives keyboard focus.
+pub fn Node::on_focus(self : Node, handler : (Event) -> Unit) -> Node {
+  self.on("focus", handler)
+}
+
+///|
+/// Called when this node loses keyboard focus.
+pub fn Node::on_blur(self : Node, handler : (Event) -> Unit) -> Node {
+  self.on("blur", handler)
+}
+
+///|
+/// A JSON string payload for `drag_with`.
+pub fn drag_payload(value : String) -> @json.Json {
+  @json.Json::string(value)
+}
+
+///|
+/// Makes this node a drag source with a JSON payload.
+pub fn Node::drag_with(
+  self : Node,
+  payload : @json.Json,
+  ghost_color~ : String = "#7c9cff",
+  ghost_label~ : String = "drag",
+) -> Node {
+  self.drag = @json.Json::object(
+    [
+      ("payload", payload),
+      ("ghostColor", @json.Json::string(ghost_color)),
+      ("ghostLabel", @json.Json::string(ghost_label)),
+    ]
+    |> Map::from_array,
+  )
+  self
 }
 
 // ---------------------------------------------------------------------------
@@ -606,6 +753,13 @@ pub fn Node::border_dashed(self : Node) -> Node {
 }
 
 ///|
+/// Sets the border color alone.
+pub fn Node::border_color(self : Node, color : String) -> Node {
+  self.style.border_color(color)
+  self
+}
+
+///|
 /// Corner radius.
 pub fn Node::rounded(self : Node, radius : Int32) -> Node {
   self.style.rounded(radius)
@@ -759,6 +913,142 @@ pub fn Node::active_bg(self : Node, color : String) -> Node {
   self
 }
 
+///|
+/// Makes the node focusable, with an optional tab order.
+pub fn Node::focusable(
+  self : Node,
+  tab_index~ : Int32 = 0,
+  tab_stop~ : Bool = true,
+) -> Node {
+  self.style.focusable(true)
+  self.style.tab_index(tab_index)
+  self.style.tab_stop(tab_stop)
+  self
+}
+
+///|
+/// Draws a border while the node has keyboard focus.
+pub fn Node::focus_ring(
+  self : Node,
+  color : String,
+  width~ : Int32 = 2,
+) -> Node {
+  self.style.focus_ring(color, width)
+  self
+}
+
+///|
+/// A font family name.
+pub fn Node::font_family(self : Node, name : String) -> Node {
+  self.style.font_family(name)
+  self
+}
+
+///|
+/// Italic text.
+pub fn Node::italic(self : Node) -> Node {
+  self.style.italic()
+  self
+}
+
+///|
+/// Underlined text.
+pub fn Node::underline(self : Node) -> Node {
+  self.style.underline()
+  self
+}
+
+///|
+/// Struck-through text.
+pub fn Node::strikethrough(self : Node) -> Node {
+  self.style.strikethrough()
+  self
+}
+
+///|
+/// Truncates text after `lines` lines.
+pub fn Node::line_clamp(self : Node, lines : Int32) -> Node {
+  self.style.line_clamp(lines)
+  self
+}
+
+///|
+/// Turns off `calt` ligatures (for example `fi` stays two glyphs).
+pub fn Node::disable_ligatures(self : Node) -> Node {
+  self.style.disable_ligatures()
+  self
+}
+
+///|
+/// A cursor style; see `Style::cursor`.
+pub fn Node::cursor(self : Node, kind : String) -> Node {
+  self.style.cursor(kind)
+  self
+}
+
+///|
+/// A border width on one side.
+pub fn Node::border_top(self : Node, width : Int32) -> Node {
+  self.style.border_top(width)
+  self
+}
+
+///|
+pub fn Node::border_right(self : Node, width : Int32) -> Node {
+  self.style.border_right(width)
+  self
+}
+
+///|
+pub fn Node::border_bottom(self : Node, width : Int32) -> Node {
+  self.style.border_bottom(width)
+  self
+}
+
+///|
+pub fn Node::border_left(self : Node, width : Int32) -> Node {
+  self.style.border_left(width)
+  self
+}
+
+///|
+/// A two-stop linear gradient background.
+pub fn Node::bg_gradient(
+  self : Node,
+  angle : Double,
+  from_color : String,
+  to_color : String,
+) -> Node {
+  self.style.bg_gradient(angle, from_color, to_color)
+  self
+}
+
+///|
+/// Fades opacity from `from` to `to` once.
+pub fn Node::animate_opacity(
+  self : Node,
+  from : Double,
+  to : Double,
+  duration_ms~ : Int32 = 600,
+  easing~ : String = "easeOut",
+) -> Node {
+  self.style.animate_opacity(from, to, duration_ms, easing)
+  self
+}
+
+///|
+/// Pulses opacity between `from` and `to` forever.
+pub fn Node::pulse_opacity(
+  self : Node,
+  from : Double,
+  to : Double,
+  duration_ms~ : Int32 = 1200,
+  easing~ : String = "easeInOut",
+) -> Node {
+  self.style.pulse_opacity(from, to, duration_ms, easing)
+  self
+}
+
 // ---------------------------------------------------------------------------
 // Serialization
 // ---------------------------------------------------------------------------
@@ -771,6 +1061,7 @@ pub fn Node::to_json(
   handlers : Map[String, (Event) -> Unit],
   path : String,
 ) -> @json.Json {
+  let path = if self.named.is_empty() { path } else { self.named }
   match self.kind {
     Text =>
       @json.Json::object(
@@ -818,6 +1109,7 @@ pub fn Node::to_json(
           ("tag", @json.Json::string(self.tag)),
           ("style", self.style.to_json()),
           ("data", self.data),
+          ("drag", self.drag),
           ("events", @json.Json::array(events)),
           ("children", @json.Json::array(children)),
         ]
