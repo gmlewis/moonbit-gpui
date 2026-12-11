@@ -126,32 +126,33 @@ pub fn slider(
 }
 
 ///|
-/// A custom scrollbar for a `scroll_to`-able node. Drag (or click) the track
-/// to scroll; the thumb reflects the current offset.
+/// A custom scrollbar for a `scroll_to`-able node. The thumb height and
+/// position come from the shim's measured scroll extent, so no caller has to
+/// guess the content height. Drag (or click) the track to scroll.
 pub fn custom_scrollbar(
   p : Palette,
   scroll_id : String,
-  content_height : Double,
-  view_height : Double,
-  offset : Double,
   is_dragging : () -> Bool,
   set_dragging : (Bool) -> Unit,
 ) -> @gpui.Node {
-  let ratio = if content_height <= 0.0 {
+  let extent = @gpui.scroll_extent(scroll_id)
+  let ratio = if extent.view_height <= 0.0 || extent.content_height <= 0.0 {
     1.0
-  } else if view_height / content_height > 1.0 {
-    1.0
-  } else {
-    view_height / content_height
-  }
-  let thumb_height = (ratio * 100.0).to_int()
-  let max_offset = if content_height - view_height < 1.0 {
+  } else if extent.view_height / extent.content_height > 1.0 {
     1.0
   } else {
-    content_height - view_height
+    extent.view_height / extent.content_height
   }
-  let position = (offset / max_offset * (100.0 - ratio * 100.0)).to_int()
-  let position = if position < 0 { 0 } else { position }
+  let max_offset = if extent.max_y < 1.0 { 1.0 } else { extent.max_y }
+  let travel = 100.0 - ratio * 100.0
+  let position = extent.offset_y / max_offset * travel
+  let position = if position < 0.0 {
+    0.0
+  } else if position > travel {
+    travel
+  } else {
+    position
+  }
   @gpui.div()
   .w(8)
   .h_full()
@@ -187,25 +188,29 @@ pub fn custom_scrollbar(
     @gpui.div()
     .absolute()
     .left(0)
-    .top(position)
+    .style_key("top", @json.Json::string(position.to_string() + "%"))
     .w_full()
-    .h(thumb_height)
+    .h_percent(ratio * 100.0)
     .rounded(4)
     .bg(p.faint),
   )
 }
 
 ///|
-/// A hover overlay. The tip is absolutely positioned under the label.
+/// A hover tooltip anchored to the label's measured bounds. `anchored` snaps
+/// the tip back inside the window near an edge and paints above siblings.
 pub fn tooltip(
   p : Palette,
+  id : String,
   label : String,
   tip : String,
   open : Bool,
   set_open : (Bool) -> Unit,
 ) -> @gpui.Node {
   let node = @gpui.div()
+    .named(id)
     .relative()
+    .capture_bounds()
     .on_hover(fn(event) { set_open(event.hovered) })
     .child(
       @gpui.div()
@@ -217,17 +222,26 @@ pub fn tooltip(
       .child(@gpui.text_view(label).text_size(12).text_color(p.ink)),
     )
   if open {
-    node.child(
-      @gpui.div()
-      .absolute()
-      .top(34)
-      .left(0)
-      .px(9)
-      .py(6)
-      .rounded(7)
-      .bg(p.ink)
-      .child(@gpui.text_view(tip).text_size(11).text_color(p.surface)),
-    )
+    let bounds = @gpui.node_bounds(id)
+    if bounds.width > 0.0 {
+      node.child(
+        @gpui.anchored(
+          @gpui.div()
+          .px(9)
+          .py(6)
+          .rounded(7)
+          .bg(p.ink)
+          .shadow("md")
+          .child(@gpui.text_view(tip).text_size(11).text_color(p.surface)),
+          bounds.x,
+          bounds.y + bounds.height + 6.0,
+          snap=true,
+          priority=6,
+        ),
+      )
+    } else {
+      node
+    }
   } else {
     node
   }
@@ -292,17 +306,152 @@ pub fn data_table(
 }
 
 ///|
-/// A two-level expandable tree. Each row is a plain div with a toggle.
+/// A virtualized data table: a sortable header over a `uniform_list`, so only
+/// the visible rows are built. Click a row (or focus the table and use
+/// Up/Down/)Home/End/PgUp/PgDn) to select it. `cell(row, column)` supplies the
+/// text; `data_table` remains the array-backed convenience wrapper.
+pub fn virtual_table(
+  p : Palette,
+  key : String,
+  columns : Array[String],
+  count : Int32,
+  view_height : Int32,
+  row_height : Int32,
+  active_column : Int32,
+  selected : Int32,
+  cell : (Int32, Int32) -> String,
+  on_sort : (Int32) -> Unit,
+  on_select : (Int32) -> Unit,
+) -> @gpui.Node {
+  let focus_id = key + "-table"
+  let page = if row_height > 0 { view_height / row_height } else { 8 }
+  let header = @gpui.div()
+    .flex_row()
+    .w_full()
+    .gap(8)
+    .px(8)
+    .py(6)
+    .bg(p.sunken)
+    .rounded(6)
+  for index in 0..<columns.length() {
+    let active = index == active_column
+    header.child(
+      @gpui.div()
+      .grow(1.0)
+      .basis(0)
+      .cursor_pointer()
+      .on_click(fn(_) { on_sort(index) })
+      .child(
+        @gpui.text_view(columns[index] + (if active { " ▾" } else { "" }))
+        .text_size(10)
+        .font_weight(700)
+        .text_color(if active { p.accent } else { p.faint }),
+      ),
+    )
+    |> ignore
+  }
+  let rows = @gpui.list(key, count, fn(index) {
+    let active = index == selected
+    let line = @gpui.div()
+      .flex_row()
+      .items_center()
+      .w_full()
+      .h(row_height)
+      .gap(8)
+      .px(8)
+      .rounded(5)
+      .bg(
+        if active {
+          p.raised
+        } else if index % 2 == 0 {
+          p.surface
+        } else {
+          p.sunken
+        },
+      )
+      .cursor_pointer()
+      .hover_bg(p.sunken)
+      .on_click(fn(_) {
+        @gpui.focus(focus_id)
+        on_select(index)
+      })
+    for column in 0..<columns.length() {
+      line.child(
+        @gpui.div()
+        .grow(1.0)
+        .basis(0)
+        .child(
+          @gpui.text_view(cell(index, column))
+          .text_size(11)
+          .text_color(if active && column == 0 { p.accent } else { p.ink }),
+        ),
+      )
+      |> ignore
+    }
+    line
+  })
+  @gpui.div()
+  .named(focus_id)
+  .focusable()
+  .focus_ring(p.accent, width=2)
+  .flex_col()
+  .gap(4)
+  .w_full()
+  .rounded(8)
+  .on_click(fn(_) { @gpui.focus(focus_id) })
+  .on_key_down(fn(event) {
+    let current = selected
+    let next = match event.key {
+      "down" => current + 1
+      "up" => current - 1
+      "home" => 0
+      "end" => count - 1
+      "pagedown" => current + page
+      "pageup" => current - page
+      _ => -1
+    }
+    if next >= 0 && count > 0 {
+      let clamped = if next >= count {
+        count - 1
+      } else if next < 0 {
+        0
+      } else {
+        next
+      }
+      on_select(clamped)
+      @gpui.scroll_to_index(key, clamped)
+    }
+  })
+  .child(header)
+  .child(
+    @gpui.div()
+    .w_full()
+    .h(view_height)
+    .border(1, p.line)
+    .rounded(8)
+    .overflow_hidden()
+    .child(rows.h_full().w_full()),
+  )
+}
+
+///|
+/// A two-level expandable tree with selection and keyboard navigation.
 pub fn tree_view(
   p : Palette,
+  key : String,
   parents : Array[String],
   children : Array[String],
   open : Array[Bool],
+  selected : Int32,
   on_toggle : (Int32) -> Unit,
+  on_select : (Int32) -> Unit,
 ) -> @gpui.Node {
+  let focus_id = key + "-tree"
+  let count = parents.length()
   let rows = @gpui.div().flex_col().w_full().gap(2)
   for index in 0..<parents.length() {
     let expanded = index < open.length() && open[index]
+    let active = index == selected
     rows.child(
       @gpui.div()
       .flex_row()
@@ -312,14 +461,22 @@ pub fn tree_view(
       .py(5)
       .rounded(6)
       .cursor_pointer()
-      .hover_bg(p.sunken)
-      .on_click(fn(_) { on_toggle(index) })
+      .bg(if active { p.sunken } else { p.surface })
+      .hover_bg(p.raised)
+      .on_click(fn(_) {
+        @gpui.focus(focus_id)
+        on_select(index)
+      })
       .child(
         @gpui.text_view(if expanded { "▾" } else { "▸" })
         .text_size(11)
-        .text_color(p.dim),
+        .text_color(if active { p.accent } else { p.dim }),
       )
-      .child(@gpui.text_view(parents[index]).text_size(12).text_color(p.ink)),
+      .child(
+        @gpui.text_view(parents[index])
+        .text_size(12)
+        .text_color(if active { p.accent } else { p.ink }),
+      ),
     )
     |> ignore
     if expanded {
@@ -335,7 +492,38 @@ pub fn tree_view(
       |> ignore
     }
   }
-  rows
+  @gpui.div()
+  .named(focus_id)
+  .focusable()
+  .focus_ring(p.accent, width=2)
+  .rounded(6)
+  .on_click(fn(_) { @gpui.focus(focus_id) })
+  .on_key_down(fn(event) {
+    let next = match event.key {
+      "down" => selected + 1
+      "up" => selected - 1
+      "home" => 0
+      "end" => count - 1
+      _ => -1
+    }
+    if next >= 0 && count > 0 {
+      on_select(
+        if next >= count {
+          count - 1
+        } else if next < 0 {
+          0
+        } else {
+          next
+        },
+      )
+    }
+    if event.key == "enter" || event.key == "space" {
+      if selected >= 0 && selected < count {
+        on_toggle(selected)
+      }
+    }
+  })
+  .child(rows)
 }
 
 ///|

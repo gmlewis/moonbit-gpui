@@ -12,7 +12,7 @@ pub fn accent_ink(String, String) -> String
 
 pub fn checkbox(Palette, String, Bool, () -> Unit) -> @gpui.Node
 
-pub fn custom_scrollbar(Palette, String, Double, Double, Double, () -> Bool, (Bool) -> Unit) -> @gpui.Node
+pub fn custom_scrollbar(Palette, String, () -> Bool, (Bool) -> Unit) -> @gpui.Node
 
 pub fn data_table(Palette, Array[String], Array[Array[String]], Int32, (Int32) -> Unit) -> @gpui.Node
 
@@ -26,13 +26,19 @@ pub fn progress_bar(Palette, Int32) -> @gpui.Node
 
 pub fn slider(Palette, Int32, () -> Bool, (Bool) -> Unit, (Int32) -> Unit) -> @gpui.Node
 
+pub fn table_cell(Int32, Int32, Int32) -> String
+
+pub fn table_count() -> Int32
+
 pub fn table_rows(Int32) -> Array[Array[String]]
 
 pub fn theme_palette(String) -> Palette
 
-pub fn tooltip(Palette, String, String, Bool, (Bool) -> Unit) -> @gpui.Node
+pub fn tooltip(Palette, String, String, String, Bool, (Bool) -> Unit) -> @gpui.Node
 
-pub fn tree_view(Palette, Array[String], Array[String], Array[Bool], (Int32) -> Unit) -> @gpui.Node
+pub fn tree_view(Palette, String, Array[String], Array[String], Array[Bool], Int32, (Int32) -> Unit, (Int32) -> Unit) -> @gpui.Node
+
+pub fn virtual_table(Palette, String, Array[String], Int32, Int32, Int32, Int32, Int32, (Int32, Int32) -> String, (Int32) -> Unit, (Int32) -> Unit) -> @gpui.Node
 
 // Errors
 
@@ -73,9 +79,13 @@ pub struct App {
   mut slider_value : Int32
   mut slider_dragging : Bool
   mut tip_open : Bool
+  mut tip_right_open : Bool
   mut popover_open : Bool
   mut table_sort : Int32
+  mut table_selected : Int32
   mut tree_open : Array[Bool]
+  mut tree_selected : Int32
+  mut context_note : String
   mut scroll_dragging : Bool
   mut clock_ticks : Int32
   mut anim_playing : Bool

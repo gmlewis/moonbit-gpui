@@ -8,6 +8,7 @@ use std::borrow::Cow;
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::ffi::{c_char, c_void, CStr};
+use std::ops::Range;
 use std::rc::Rc;
 use std::slice;
 use std::time::{Duration, Instant};
@@ -19,17 +20,18 @@ use gpui::{
     rgba, size, svg, transparent_black, uniform_list, Action as GpuiAction, AlignItems, AlignSelf,
     AnyElement, AnyWindowHandle, Animation, AnimationExt, App, Application, AssetSource, Bounds,
     ClipboardItem, ClickEvent, ColorSpace, Context, Corner, CornersRefinement,
-    CursorStyle, DispatchPhase, ElementId, Entity, EntityId, FocusHandle, FontStyle, FontWeight,
+    CursorStyle, DispatchPhase, ElementId, ElementInputHandler, Entity, EntityId,
+    EntityInputHandler, FocusHandle, FontStyle, FontWeight,
     GridLocation, GridPlacement,
-    HighlightStyle, Hsla, InteractiveElement,
+    HighlightStyle, Hsla, ImgResourceLoader, InteractiveElement,
     IntoElement, KeyBinding, KeyDownEvent, Length, Menu, MenuItem, MouseButton, MouseDownEvent,
     MouseMoveEvent, MouseUpEvent, ParentElement, PathPromptOptions,
     PromptButton,
     PromptLevel, Render, ScrollDelta, ScrollHandle, SharedString, Stateful,
-    StatefulInteractiveElement, StrikethroughStyle, Styled, StyledText, SystemMenuType, TextOverflow,
-    Timer, TitlebarOptions,
-    UniformListScrollHandle, UniformListScrollState, UnderlineStyle, Window, WindowBackgroundAppearance,
-    WindowBounds, WindowDecorations, WindowKind,
+    StatefulInteractiveElement, StrikethroughStyle, Styled, StyledText, SystemMenuType,
+    TextOverflow, Timer, TitlebarOptions, UTF16Selection,
+    UniformListScrollHandle, UniformListScrollState, UnderlineStyle, Window,
+    WindowBackgroundAppearance, WindowBounds, WindowDecorations, WindowKind,
     WindowOptions,
 };
 use serde_json::{json, Value};
@@ -88,7 +90,8 @@ thread_local! {
     static FOCUSED_ID: RefCell<HashMap<u64, String>> = RefCell::new(HashMap::new());
     static EDITORS: RefCell<HashMap<(u64, String), Entity<TextInput>>> =
         RefCell::new(HashMap::new());
-    static IMAGE_SEEN: RefCell<HashMap<(u64, String), Instant>> = RefCell::new(HashMap::new());
+    static NODE_BOUNDS: RefCell<HashMap<(u64, String), Bounds<gpui::Pixels>>> =
+        RefCell::new(HashMap::new());
     static DISPLAYS: RefCell<Vec<Value>> = RefCell::new(Vec::new());
     static PRIMARY_DISPLAY: RefCell<Value> = RefCell::new(Value::Null);
     static CLIPBOARD: RefCell<String> = const { RefCell::new(String::new()) };
@@ -338,6 +341,7 @@ enum Action {
     After(u64, u64, i64),
     SetMenus(Value),
     BindKeys(String),
+    BindKeysScoped(String, String),
     Prompt(u64, Value),
     PromptForPaths(u64, Value),
     PromptForNewPath(u64, Value),
@@ -461,14 +465,6 @@ fn refresh_displays(cx: &App) {
     });
 }
 
-fn image_exists(path: &str) -> bool {
-    let direct = std::path::PathBuf::from(path);
-    let beside_repo = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../..")
-        .join(path);
-    direct.exists() || beside_repo.exists()
-}
-
 fn color(value: &Value) -> Option<Hsla> {
     let text = value.as_str()?;
     let named = match text.to_ascii_lowercase().as_str() {
@@ -499,38 +495,317 @@ fn color(value: &Value) -> Option<Hsla> {
     }
 }
 
-/// Applies the arbitrary properties supported in hover/active/focus style
-/// objects to a style refinement.
+/// A box-shadow preset, shared by `apply_style` and `refine_style`.
+fn shadow_value(name: &str) -> Option<Vec<gpui::BoxShadow>> {
+    let (blur, offset_y, alpha) = match name {
+        "sm" => (2.0, 1.0, 0x33),
+        "md" => (6.0, 2.0, 0x33),
+        "lg" => (12.0, 6.0, 0x30),
+        "xl" => (20.0, 10.0, 0x2e),
+        _ => return None,
+    };
+    Some(vec![gpui::BoxShadow {
+        color: rgba(alpha as u32).into(),
+        offset: point(px(0.0), px(offset_y)),
+        blur_radius: px(blur),
+        spread_radius: px(0.0),
+    }])
+}
+
+/// Applies the supported subset of a style object to a refinement. Every
+/// property here can be unset, so hover/active/focus refinements restore the
+/// base style when they stop matching.
 fn refine_style(mut style: gpui::StyleRefinement, value: &Value) -> gpui::StyleRefinement {
     let Some(object) = value.as_object() else {
         return style;
     };
+
+    //
+    // Layout.
+    if let Some(v) = object.get("display").and_then(|v| v.as_str()) {
+        style.display = Some(match v {
+            "grid" => gpui::Display::Grid,
+            "block" => gpui::Display::Block,
+            "none" => gpui::Display::None,
+            _ => gpui::Display::Flex,
+        });
+    }
+    if let Some(v) = object.get("flexDirection").and_then(|v| v.as_str()) {
+        style.flex_direction = Some(match v {
+            "column" => gpui::FlexDirection::Column,
+            "row-reverse" => gpui::FlexDirection::RowReverse,
+            "column-reverse" => gpui::FlexDirection::ColumnReverse,
+            _ => gpui::FlexDirection::Row,
+        });
+    }
+    if let Some(v) = object.get("flexWrap").and_then(|v| v.as_str()) {
+        style.flex_wrap = Some(if v == "wrap" {
+            gpui::FlexWrap::Wrap
+        } else {
+            gpui::FlexWrap::NoWrap
+        });
+    }
+    if let Some(v) = object.get("position").and_then(|v| v.as_str()) {
+        style.position = Some(match v {
+            "absolute" => gpui::Position::Absolute,
+            _ => gpui::Position::Relative,
+        });
+    }
+    if let Some(v) = object.get("justifyContent").and_then(|v| v.as_str()) {
+        style.justify_content = Some(match v {
+            "center" => gpui::JustifyContent::Center,
+            "start" => gpui::JustifyContent::Start,
+            "end" => gpui::JustifyContent::End,
+            "between" | "space-between" => gpui::JustifyContent::SpaceBetween,
+            "around" => gpui::JustifyContent::SpaceAround,
+            _ => gpui::JustifyContent::Start,
+        });
+    }
+    if let Some(v) = object.get("alignItems").and_then(|v| v.as_str()) {
+        style.align_items = Some(match v {
+            "center" => gpui::AlignItems::Center,
+            "start" => gpui::AlignItems::Start,
+            "end" => gpui::AlignItems::End,
+            _ => gpui::AlignItems::Stretch,
+        });
+    }
+    if let Some(v) = object.get("alignSelf").and_then(|v| v.as_str()) {
+        style.align_self = Some(match v {
+            "center" => gpui::AlignSelf::Center,
+            "start" => gpui::AlignSelf::Start,
+            "end" => gpui::AlignSelf::End,
+            _ => gpui::AlignSelf::Stretch,
+        });
+    }
+
+    //
+    // Size.
+    if let Some(v) = object.get("width").and_then(length) {
+        style.size.width = Some(v);
+    }
+    if let Some(v) = object.get("height").and_then(length) {
+        style.size.height = Some(v);
+    }
+    if let Some(v) = object.get("minWidth").and_then(length) {
+        style.min_size.width = Some(v);
+    }
+    if let Some(v) = object.get("minHeight").and_then(length) {
+        style.min_size.height = Some(v);
+    }
+    if let Some(v) = object.get("maxWidth").and_then(length) {
+        style.max_size.width = Some(v);
+    }
+    if let Some(v) = object.get("maxHeight").and_then(length) {
+        style.max_size.height = Some(v);
+    }
+    if let Some(v) = object.get("aspectRatio").and_then(number) {
+        style.aspect_ratio = Some(v);
+    }
+    if let Some(v) = object.get("flexGrow").and_then(number) {
+        style.flex_grow = Some(v);
+    }
+    if let Some(v) = object.get("flexShrink").and_then(number) {
+        style.flex_shrink = Some(v);
+    }
+    if let Some(v) = object.get("flexBasis").and_then(length) {
+        style.flex_basis = Some(v);
+    }
+    if let Some(v) = object.get("gridCols").and_then(|v| v.as_u64()) {
+        style.grid_cols = Some(v as u16);
+    }
+    if let Some(v) = object.get("gridRows").and_then(|v| v.as_u64()) {
+        style.grid_rows = Some(v as u16);
+    }
+
+    //
+    // Spacing.
+    if let Some(v) = object.get("gap").and_then(definite) {
+        style.gap.width = Some(v);
+        style.gap.height = Some(v);
+    }
+    if let Some(v) = object.get("rowGap").and_then(definite) {
+        style.gap.height = Some(v);
+    }
+    if let Some(v) = object.get("columnGap").and_then(definite) {
+        style.gap.width = Some(v);
+    }
+    let padding_keys = [
+        "padding",
+        "paddingX",
+        "paddingY",
+        "paddingTop",
+        "paddingRight",
+        "paddingBottom",
+        "paddingLeft",
+    ];
+    if padding_keys.iter().any(|key| object.contains_key(*key)) {
+        let base = object.get("padding").and_then(definite);
+        let x = object.get("paddingX").and_then(definite).or(base);
+        let y = object.get("paddingY").and_then(definite).or(base);
+        style.padding = gpui::EdgesRefinement {
+            top: Some(object.get("paddingTop").and_then(definite).or(y).unwrap_or_default()),
+            right: Some(object.get("paddingRight").and_then(definite).or(x).unwrap_or_default()),
+            bottom: Some(
+                object.get("paddingBottom").and_then(definite).or(y).unwrap_or_default(),
+            ),
+            left: Some(object.get("paddingLeft").and_then(definite).or(x).unwrap_or_default()),
+        };
+    }
+    let margin_keys = [
+        "margin",
+        "marginX",
+        "marginY",
+        "marginTop",
+        "marginRight",
+        "marginBottom",
+        "marginLeft",
+    ];
+    if margin_keys.iter().any(|key| object.contains_key(*key)) {
+        let base = object.get("margin").and_then(length);
+        let x = object.get("marginX").and_then(length).or(base);
+        let y = object.get("marginY").and_then(length).or(base);
+        style.margin = gpui::EdgesRefinement {
+            top: Some(object.get("marginTop").and_then(length).or(y).unwrap_or_default()),
+            right: Some(object.get("marginRight").and_then(length).or(x).unwrap_or_default()),
+            bottom: Some(object.get("marginBottom").and_then(length).or(y).unwrap_or_default()),
+            left: Some(object.get("marginLeft").and_then(length).or(x).unwrap_or_default()),
+        };
+    }
+    for (key, side) in [
+        ("top", 0usize),
+        ("right", 1),
+        ("bottom", 2),
+        ("left", 3),
+    ] {
+        if let Some(v) = object.get(key).and_then(length) {
+            match side {
+                0 => style.inset.top = Some(v),
+                1 => style.inset.right = Some(v),
+                2 => style.inset.bottom = Some(v),
+                _ => style.inset.left = Some(v),
+            }
+        }
+    }
+
+    //
+    // Paint.
     if let Some(c) = object.get("backgroundColor").and_then(color) {
-        style = style.bg(c);
+        style.background = Some(c.into());
     }
     if let Some(c) = object.get("color").and_then(color) {
-        style = style.text_color(c);
-    }
-    if let Some(w) = object.get("borderWidth").and_then(number) {
-        style = style.border(px(w));
+        style.text.get_or_insert_with(Default::default).color = Some(c);
     }
     if let Some(c) = object.get("borderColor").and_then(color) {
-        style = style.border_color(c);
+        style.border_color = Some(c);
+    }
+    if let Some(w) = object.get("borderWidth").and_then(number) {
+        let width = px(w).into();
+        style.border_widths = gpui::EdgesRefinement {
+            top: Some(width),
+            right: Some(width),
+            bottom: Some(width),
+            left: Some(width),
+        };
+    }
+    if let Some(v) = object.get("borderStyle").and_then(|v| v.as_str()) {
+        style.border_style = Some(if v == "dashed" {
+            gpui::BorderStyle::Dashed
+        } else {
+            gpui::BorderStyle::Solid
+        });
     }
     if let Some(r) = object.get("borderRadius").and_then(|v| v.as_f64()) {
-        style = style.rounded(px(r as f32));
+        let radius = px(r as f32).into();
+        style.corner_radii = gpui::CornersRefinement {
+            top_left: Some(radius),
+            top_right: Some(radius),
+            bottom_right: Some(radius),
+            bottom_left: Some(radius),
+        };
+    }
+    if let Some(v) = object.get("shadow").and_then(|v| v.as_str()) {
+        style.box_shadow = shadow_value(v);
     }
     if let Some(o) = object.get("opacity").and_then(number) {
-        style = style.opacity(o);
+        style.opacity = Some(o);
     }
-    if object.get("underline").and_then(|v| v.as_bool()) == Some(true) {
-        style = style.underline();
+    if let Some(v) = object.get("overflow").and_then(|v| v.as_str()) {
+        if v == "hidden" {
+            style.overflow.x = Some(gpui::Overflow::Hidden);
+            style.overflow.y = Some(gpui::Overflow::Hidden);
+        }
     }
-    if object.get("strikethrough").and_then(|v| v.as_bool()) == Some(true) {
-        style = style.line_through();
+    if let Some(v) = object.get("overflowY").and_then(|v| v.as_str()) {
+        style.overflow.y = Some(if v == "scroll" {
+            gpui::Overflow::Scroll
+        } else {
+            gpui::Overflow::Hidden
+        });
     }
-    if object.get("italic").and_then(|v| v.as_bool()) == Some(true) {
-        style = style.italic();
+    if let Some(v) = object.get("overflowX").and_then(|v| v.as_str()) {
+        style.overflow.x = Some(if v == "scroll" {
+            gpui::Overflow::Scroll
+        } else {
+            gpui::Overflow::Hidden
+        });
+    }
+    if let Some(v) = object.get("cursor").and_then(|v| v.as_str()) {
+        style.mouse_cursor = Some(cursor_style(v));
+    }
+
+    //
+    // Text.
+    let text_keys = [
+        "fontSize",
+        "lineHeight",
+        "fontWeight",
+        "fontFamily",
+        "italic",
+        "underline",
+        "strikethrough",
+        "whiteSpace",
+        "lineClamp",
+        "textAlign",
+    ];
+    if text_keys.iter().any(|key| object.contains_key(*key)) {
+        let text = style.text.get_or_insert_with(Default::default);
+        if let Some(v) = object.get("fontSize").and_then(number) {
+            text.font_size = Some(px(v).into());
+        }
+        if let Some(v) = object.get("lineHeight").and_then(number) {
+            text.line_height = Some(px(v).into());
+        }
+        if let Some(v) = object.get("fontWeight").and_then(weight) {
+            text.font_weight = Some(v);
+        }
+        if let Some(v) = object.get("fontFamily").and_then(|v| v.as_str()) {
+            text.font_family = Some(SharedString::from(v.to_owned()));
+        }
+        if object.get("italic").and_then(|v| v.as_bool()) == Some(true) {
+            text.font_style = Some(FontStyle::Italic);
+        }
+        if object.get("underline").and_then(|v| v.as_bool()) == Some(true) {
+            text.underline = Some(UnderlineStyle::default());
+        }
+        if object.get("strikethrough").and_then(|v| v.as_bool()) == Some(true) {
+            text.strikethrough = Some(StrikethroughStyle::default());
+        }
+        if let Some(v) = object.get("whiteSpace").and_then(|v| v.as_str()) {
+            text.white_space = Some(if v == "nowrap" {
+                gpui::WhiteSpace::Nowrap
+            } else {
+                gpui::WhiteSpace::Normal
+            });
+        }
+        if let Some(v) = object.get("lineClamp").and_then(|v| v.as_u64()) {
+            text.line_clamp = Some(v as usize);
+        }
+        match object.get("textAlign").and_then(|v| v.as_str()) {
+            Some("center") => text.text_align = Some(gpui::TextAlign::Center),
+            Some("right") => text.text_align = Some(gpui::TextAlign::Right),
+            Some("left") => text.text_align = Some(gpui::TextAlign::Left),
+            _ => {}
+        }
     }
     style
 }
@@ -1002,7 +1277,8 @@ where
     }
     let hover_bg = s.get("hoverBackground").and_then(color);
     let hover_color = s.get("hoverColor").and_then(color);
-    if hover_bg.is_some() || hover_color.is_some() {
+    let hover_style = s.get("hoverStyle").cloned();
+    if hover_bg.is_some() || hover_color.is_some() || hover_style.is_some() {
         el = el.hover(move |mut style| {
             if let Some(c) = hover_bg {
                 style = style.bg(c);
@@ -1010,19 +1286,24 @@ where
             if let Some(c) = hover_color {
                 style = style.text_color(c);
             }
+            if let Some(ref hover_style) = hover_style {
+                style = refine_style(style, hover_style);
+            }
             style
         });
     }
-    if let Some(c) = s.get("activeBackground").and_then(color) {
-        el = el.active(move |style| style.bg(c));
-    }
-    if let Some(hover_style) = s.get("hoverStyle") {
-        let hover_style = hover_style.clone();
-        el = el.hover(move |style| refine_style(style, &hover_style));
-    }
-    if let Some(active_style) = s.get("activeStyle") {
-        let active_style = active_style.clone();
-        el = el.active(move |style| refine_style(style, &active_style));
+    let active_bg = s.get("activeBackground").and_then(color);
+    let active_style = s.get("activeStyle").cloned();
+    if active_bg.is_some() || active_style.is_some() {
+        el = el.active(move |mut style| {
+            if let Some(c) = active_bg {
+                style = style.bg(c);
+            }
+            if let Some(ref active_style) = active_style {
+                style = refine_style(style, active_style);
+            }
+            style
+        });
     }
     if focused {
         if let Some(focus_style) = s.get("focusStyle") {
@@ -1254,28 +1535,6 @@ fn build_node(
         "element" if node.get("tag").and_then(|v| v.as_str()) == Some("img_request") => {
             let id = node.get("id").and_then(|v| v.as_str()).unwrap_or("").to_owned();
             let src = node.get("data").and_then(|v| v.as_str()).unwrap_or("").to_owned();
-            let key = (window_id, id.clone());
-            let first = IMAGE_SEEN.with(|map| {
-                if map.borrow().contains_key(&key) {
-                    false
-                } else {
-                    map.borrow_mut().insert(key.clone(), Instant::now());
-                    true
-                }
-            });
-            if first {
-                let task = window.spawn(cx, async move |cx| {
-                    Timer::after(Duration::from_millis(200)).await;
-                    let _ = cx.update(|_window, cx| request_root_notify(cx, window_id));
-                });
-                std::mem::forget(task);
-            }
-            let waited = IMAGE_SEEN.with(|map| {
-                map.borrow()
-                    .get(&key)
-                    .map(|seen| seen.elapsed().as_millis() >= 150)
-                    .unwrap_or(true)
-            });
             let children: Vec<&Value> = node
                 .get("children")
                 .and_then(|v| v.as_array())
@@ -1290,8 +1549,15 @@ fn build_node(
             if let Some(style) = node.get("style") {
                 el = apply_style(el, style, false);
             }
-            if !image_exists(&src) {
-                return match children.get(1) {
+
+            //
+            // Ask GPUI's real asset loader. The first frame reports the asset
+            // as pending; `use_asset` repaints when the decode finishes.
+            let resource = gpui::Resource::Embedded(src.clone().into());
+            let loaded = window.use_asset::<ImgResourceLoader>(&resource, cx);
+            match loaded {
+                Some(Ok(image)) => el.child(img(image).size_full()).into_any_element(),
+                Some(Err(_missing)) => match children.get(1) {
                     Some(child) => build_node(
                         child,
                         window_id,
@@ -1301,10 +1567,8 @@ fn build_node(
                         focused_now,
                     ),
                     None => div().into_any_element(),
-                };
-            }
-            if !waited {
-                return match children.first() {
+                },
+                None => match children.first() {
                     Some(child) => build_node(
                         child,
                         window_id,
@@ -1314,9 +1578,8 @@ fn build_node(
                         focused_now,
                     ),
                     None => div().into_any_element(),
-                };
+                },
             }
-            el.child(img(src).size_full()).into_any_element()
         }
         "element" if node.get("tag").and_then(|v| v.as_str()) == Some("svg") => {
             let src = node.get("data").and_then(|v| v.as_str()).unwrap_or("").to_owned();
@@ -1726,6 +1989,9 @@ fn build_node(
             if let Some(handle) = handle.as_ref() {
                 el = el.track_focus(handle);
             }
+            if let Some(context) = style.get("keyContext").and_then(|v| v.as_str()) {
+                el = el.key_context(context);
+            }
             let scrolls = style.get("overflowY").and_then(|v| v.as_str()) == Some("scroll")
                 || style.get("overflowX").and_then(|v| v.as_str()) == Some("scroll");
             if scrolls {
@@ -1912,6 +2178,33 @@ fn build_node(
                     });
                 }
             }
+            let capture_bounds = node
+                .get("data")
+                .and_then(|data| data.get("captureBounds"))
+                .and_then(|value| value.as_bool())
+                .unwrap_or(false);
+            if capture_bounds {
+                let bounds_id = id.clone();
+                let capture = div()
+                    .absolute()
+                    .top(px(0.0))
+                    .left(px(0.0))
+                    .w_full()
+                    .h_full()
+                    .child(
+                        canvas(
+                            move |_, _, _| (),
+                            move |bounds, _, _window, _cx| {
+                                NODE_BOUNDS.with(|map| {
+                                    map.borrow_mut()
+                                        .insert((window_id, bounds_id.clone()), bounds);
+                                });
+                            },
+                        )
+                        .size_full(),
+                    );
+                el = el.child(capture);
+            }
             if let Some(kinds) = node
                 .get("data")
                 .and_then(|data| data.get("mouseWindow"))
@@ -2040,6 +2333,10 @@ struct TextInput {
     cursor: usize,
     anchor: usize,
     multiline: bool,
+    marked_range: Option<Range<usize>>,
+    ime_commit_at: Option<Instant>,
+    last_bounds: Option<Bounds<gpui::Pixels>>,
+    is_selecting: bool,
     undo: Vec<(String, usize, usize)>,
     redo: Vec<(String, usize, usize)>,
 }
@@ -2065,6 +2362,10 @@ impl TextInput {
             cursor,
             anchor: cursor,
             multiline,
+            marked_range: None,
+            ime_commit_at: None,
+            last_bounds: None,
+            is_selecting: false,
             undo: Vec::new(),
             redo: Vec::new(),
         }
@@ -2088,6 +2389,13 @@ impl TextInput {
         if self.style != style {
             self.style = style;
             cx.notify();
+        }
+
+        //
+        // An active IME composition owns the value until it commits. The view
+        // still describes the pre-composition text, so do not clobber it.
+        if self.marked_range.is_some() {
+            return;
         }
         if self.value != value {
             self.value = value;
@@ -2114,6 +2422,200 @@ impl TextInput {
             None
         } else {
             Some((self.cursor.min(self.anchor), self.cursor.max(self.anchor)))
+        }
+    }
+
+    /// True while an IME composition is active, or immediately after it
+    /// commits. Enter belongs to the IME in that window, not to the field.
+    fn ime_has_enter(&self) -> bool {
+        self.marked_range.is_some()
+            || self
+                .ime_commit_at
+                .map(|at| at.elapsed() < Duration::from_millis(250))
+                .unwrap_or(false)
+    }
+
+    fn byte_from_utf16(&self, offset: usize) -> usize {
+        let mut utf16_count = 0;
+        let mut byte = 0;
+        for ch in self.value.chars() {
+            if utf16_count >= offset {
+                break;
+            }
+            utf16_count += ch.len_utf16();
+            byte += ch.len_utf8();
+        }
+        byte.min(self.value.len())
+    }
+
+    fn utf16_from_byte(&self, offset: usize) -> usize {
+        self.value[..offset.min(self.value.len())]
+            .chars()
+            .map(char::len_utf16)
+            .sum()
+    }
+
+    fn range_from_utf16(&self, range: &Range<usize>) -> Range<usize> {
+        self.byte_from_utf16(range.start)..self.byte_from_utf16(range.end)
+    }
+
+    fn range_to_utf16(&self, range: &Range<usize>) -> Range<usize> {
+        self.utf16_from_byte(range.start)..self.utf16_from_byte(range.end)
+    }
+
+    /// Normalizes platform text for this input. Single-line fields reject a
+    /// bare newline (Enter submits instead) and map embedded ones to spaces.
+    fn sanitize(&self, text: &str) -> Option<String> {
+        let newline_only = !text.is_empty()
+            && text.chars().all(|ch| ch == '\n' || ch == '\r');
+        if !text.is_empty() {
+            if newline_only {
+                return if self.multiline {
+                    Some("\n".to_owned())
+                } else {
+                    None
+                };
+            }
+        }
+        let mut out = String::with_capacity(text.len());
+        for ch in text.chars() {
+            match ch {
+                '\r' | '\n' => out.push(if self.multiline { '\n' } else { ' ' }),
+                ch if ch.is_control() => {}
+                ch => out.push(ch),
+            }
+        }
+        Some(out)
+    }
+
+    fn replace_range(&mut self, range: Range<usize>, text: &str, cx: &mut Context<Self>) {
+        let start = range.start.min(self.value.len());
+        let end = range.end.min(self.value.len());
+        let start = self.snap_boundary(start);
+        let end = self.snap_boundary(end.max(start));
+        let mut value = self.value.clone();
+        value.replace_range(start..end, text);
+        self.value = value;
+        self.cursor = start + text.len();
+        self.anchor = self.cursor;
+        self.marked_range = None;
+        self.after_edit(cx);
+    }
+
+    fn snap_boundary(&self, position: usize) -> usize {
+        let mut position = position.min(self.value.len());
+        while position > 0 && !self.value.is_char_boundary(position) {
+            position -= 1;
+        }
+        position
+    }
+
+    fn font_size(&self) -> f32 {
+        self.style
+            .get("fontSize")
+            .and_then(|v| v.as_f64())
+            .map(|v| v as f32)
+            .unwrap_or(13.0)
+    }
+
+    fn line_height(&self) -> f32 {
+        if let Some(height) = self.style.get("lineHeight").and_then(|v| v.as_f64()) {
+            return height as f32;
+        }
+        if self.style.get("fontSize").is_some() {
+            return self.font_size() * 1.3;
+        }
+        18.0
+    }
+
+    fn style_length(&self, key: &str) -> f32 {
+        self.style
+            .get(key)
+            .and_then(|v| v.as_f64())
+            .map(|v| v as f32)
+            .unwrap_or(0.0)
+    }
+
+    fn padding(&self) -> (f32, f32, f32, f32) {
+        let base = self.style_length("padding");
+        let x = {
+            let v = self.style_length("paddingX");
+            if v > 0.0 { v } else { base }
+        };
+        let y = {
+            let v = self.style_length("paddingY");
+            if v > 0.0 { v } else { base }
+        };
+        let left = {
+            let v = self.style_length("paddingLeft");
+            if v > 0.0 { v } else { x }
+        };
+        let top = {
+            let v = self.style_length("paddingTop");
+            if v > 0.0 { v } else { y }
+        };
+        (left, top, x, y)
+    }
+
+    /// Maps a window point to a byte offset. The text is shaped with the same
+    /// metrics the element renders with, including wrapping for the editor.
+    fn index_for_point(
+        &self,
+        position: gpui::Point<gpui::Pixels>,
+        window: &Window,
+    ) -> Option<usize> {
+        let bounds = self.last_bounds?;
+        let (pad_left, pad_top, pad_x, _) = self.padding();
+        let local_x = f32::from(position.x) - f32::from(bounds.origin.x) - pad_left;
+        let local_y = f32::from(position.y) - f32::from(bounds.origin.y) - pad_top;
+        let width = (f32::from(bounds.size.width) - pad_x * 2.0).max(1.0);
+        let font_size = self.font_size();
+        let line_height = self.line_height();
+        let run = gpui::TextRun {
+            len: self.value.len(),
+            font: gpui::font(".SystemUIFont"),
+            color: rgb(0xededed).into(),
+            background_color: None,
+            underline: None,
+            strikethrough: None,
+        };
+        let wrap = if self.multiline { Some(px(width)) } else { None };
+        let lines = window
+            .text_system()
+            .shape_text(
+                SharedString::from(self.value.clone()),
+                px(font_size),
+                &[run],
+                wrap,
+                None,
+            )
+            .ok()?;
+        let mut top = 0.0;
+        let mut line_start = 0usize;
+        for line in lines.iter() {
+            let height = f32::from(line.size(px(line_height)).height);
+            if local_y < top + height {
+                let point = gpui::point(px(local_x), px(local_y - top));
+                let index = line
+                    .closest_index_for_position(point, px(line_height))
+                    .unwrap_or_else(|index| index);
+                return Some((line_start + index).min(self.value.len()));
+            }
+            top += height;
+            line_start += line.len() + 1;
+        }
+        Some(self.value.len())
+    }
+
+    fn select_to_point(
+        &mut self,
+        position: gpui::Point<gpui::Pixels>,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(index) = self.index_for_point(position, window) {
+            self.set_cursor(index, true);
+            cx.notify();
         }
     }
 
@@ -2196,22 +2698,15 @@ impl TextInput {
     }
 
     fn insert(&mut self, text: &str, cx: &mut Context<Self>) {
-        let text = if self.multiline {
-            text.to_owned()
-        } else {
-            text.replace(['\n', '\r'], " ")
+        let Some(text) = self.sanitize(text) else {
+            return;
         };
         if text.is_empty() {
             return;
         }
-        self.record();
         let (start, end) = self.selection().unwrap_or((self.cursor, self.cursor));
-        let mut value = self.value.clone();
-        value.replace_range(start..end, &text);
-        self.value = value;
-        self.cursor = start + text.len();
-        self.anchor = self.cursor;
-        self.after_edit(cx);
+        self.record();
+        self.replace_range(start..end, &text, cx);
     }
 
     fn backspace(&mut self, cx: &mut Context<Self>) {
@@ -2369,9 +2864,13 @@ impl TextInput {
                 }
             }
             "enter" | "return" => {
-                if self.multiline && !command {
-                    self.insert("\n", cx);
-                } else {
+                if self.ime_has_enter() {
+
+                    //
+                    // Enter is confirming an IME candidate; the input handler
+                    // already committed it and a newline or submit would be
+                    // wrong.
+                } else if command || !self.multiline {
                     dispatch_event(
                         self.window_id,
                         &self.id,
@@ -2379,6 +2878,14 @@ impl TextInput {
                         json!({ "value": self.value }),
                     );
                     request_root_notify(cx, self.window_id);
+
+                    //
+                    // A single-line field must not also receive the newline
+                    // as text.
+                    cx.stop_propagation();
+                } else {
+                    self.insert("\n", cx);
+                    cx.stop_propagation();
                 }
             }
             "a" if command => {
@@ -2416,16 +2923,212 @@ impl TextInput {
             }
             "y" if command => self.redo_edit(cx),
             _ => {
-                if !command {
-                    if let Some(ch) = event.keystroke.key_char.as_ref() {
-                        if !ch.chars().any(|c| c.is_control() && c != '\n') {
-                            self.insert(ch, cx);
-                        }
-                    }
-                }
+
+                //
+                // Printable text arrives through the element input handler,
+                // which is what gives us proper IME composition. Handling
+                // `key_char` here as well would insert every character twice.
             }
         }
         cx.notify();
+    }
+}
+
+impl EntityInputHandler for TextInput {
+    fn text_for_range(
+        &mut self,
+        range_utf16: Range<usize>,
+        adjusted_range: &mut Option<Range<usize>>,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) -> Option<String> {
+        let range = self.range_from_utf16(&range_utf16);
+        *adjusted_range = Some(self.range_to_utf16(&range));
+        Some(self.value[range].to_owned())
+    }
+
+    fn selected_text_range(
+        &mut self,
+        _ignore_disabled_input: bool,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) -> Option<UTF16Selection> {
+        let (start, end) = self.selection().unwrap_or((self.cursor, self.cursor));
+        Some(UTF16Selection {
+            range: self.range_to_utf16(&(start..end)),
+            reversed: self.cursor < self.anchor,
+        })
+    }
+
+    fn marked_text_range(
+        &self,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) -> Option<Range<usize>> {
+        self.marked_range
+            .as_ref()
+            .map(|range| self.range_to_utf16(range))
+    }
+
+    fn unmark_text(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+        if self.marked_range.take().is_some() {
+            self.ime_commit_at = Some(Instant::now());
+            self.after_edit(cx);
+        }
+    }
+
+    fn replace_text_in_range(
+        &mut self,
+        range_utf16: Option<Range<usize>>,
+        text: &str,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(text) = self.sanitize(text) else {
+            return;
+        };
+        let range = range_utf16
+            .as_ref()
+            .map(|range| self.range_from_utf16(range))
+            .or(self.marked_range.clone())
+            .or_else(|| self.selection().map(|(start, end)| start..end))
+            .unwrap_or(self.cursor..self.cursor);
+
+        //
+        // A commit that ends an IME composition already has its undo entry
+        // from the start of the composition.
+        if self.marked_range.is_none() {
+            self.record();
+        } else {
+            self.ime_commit_at = Some(Instant::now());
+        }
+        self.replace_range(range, &text, cx);
+    }
+
+    fn replace_and_mark_text_in_range(
+        &mut self,
+        range_utf16: Option<Range<usize>>,
+        new_text: &str,
+        new_selected_range_utf16: Option<Range<usize>>,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(text) = self.sanitize(new_text) else {
+            return;
+        };
+        let range = range_utf16
+            .as_ref()
+            .map(|range| self.range_from_utf16(range))
+            .or(self.marked_range.clone())
+            .or_else(|| self.selection().map(|(start, end)| start..end))
+            .unwrap_or(self.cursor..self.cursor);
+        let start = self.snap_boundary(range.start.min(self.value.len()));
+        let end = self.snap_boundary(range.end.min(self.value.len()).max(start));
+
+        if self.marked_range.is_none() {
+            self.record();
+        }
+        let mut value = self.value.clone();
+        value.replace_range(start..end, &text);
+        self.value = value;
+        if text.is_empty() {
+            self.marked_range = None;
+        } else {
+            self.marked_range = Some(start..start + text.len());
+        }
+        let utf16_in_text = |offset: usize| -> usize {
+            let mut utf16_count = 0;
+            let mut byte = 0;
+            for ch in text.chars() {
+                if utf16_count >= offset {
+                    break;
+                }
+                utf16_count += ch.len_utf16();
+                byte += ch.len_utf8();
+            }
+            byte.min(text.len())
+        };
+        self.cursor = new_selected_range_utf16
+            .as_ref()
+            .map(|range| {
+                let from = utf16_in_text(range.start);
+                let to = utf16_in_text(range.end);
+                start + if to > from { to } else { from }
+            })
+            .unwrap_or(start + text.len());
+        self.cursor = self.snap_boundary(self.cursor);
+        self.anchor = self.cursor;
+
+        //
+        // Composition is not a committed edit: repaint, but no `change` event
+        // until the platform commits or unmarks the text.
+        cx.notify();
+    }
+
+    fn bounds_for_range(
+        &mut self,
+        range_utf16: Range<usize>,
+        element_bounds: Bounds<gpui::Pixels>,
+        window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) -> Option<Bounds<gpui::Pixels>> {
+        let byte_range = self.range_from_utf16(&range_utf16);
+        let (pad_left, pad_top, pad_x, _) = self.padding();
+        let width = (f32::from(element_bounds.size.width) - pad_x * 2.0).max(1.0);
+        let font_size = self.font_size();
+        let line_height = self.line_height();
+        let run = gpui::TextRun {
+            len: self.value.len(),
+            font: gpui::font(".SystemUIFont"),
+            color: rgb(0xededed).into(),
+            background_color: None,
+            underline: None,
+            strikethrough: None,
+        };
+        let wrap = if self.multiline { Some(px(width)) } else { None };
+        let lines = window
+            .text_system()
+            .shape_text(
+                SharedString::from(self.value.clone()),
+                px(font_size),
+                &[run],
+                wrap,
+                None,
+            )
+            .ok()?;
+        let mut top = 0.0;
+        let mut line_start = 0usize;
+        for line in lines.iter() {
+            let line_end = line_start + line.len();
+            let height = f32::from(line.size(px(line_height)).height);
+            if byte_range.start <= line_end {
+                let local_index = byte_range.start.saturating_sub(line_start).min(line.len());
+                let position = line
+                    .position_for_index(local_index, px(line_height))
+                    .unwrap_or_else(|| gpui::point(px(0.0), px(0.0)));
+                let origin = gpui::point(
+                    element_bounds.origin.x + px(pad_left) + position.x,
+                    element_bounds.origin.y + px(pad_top) + px(top) + position.y,
+                );
+                return Some(Bounds::new(
+                    origin,
+                    gpui::size(px(1.0), px(line_height)),
+                ));
+            }
+            top += height;
+            line_start = line_end + 1;
+        }
+        Some(element_bounds)
+    }
+
+    fn character_index_for_point(
+        &mut self,
+        point: gpui::Point<gpui::Pixels>,
+        window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) -> Option<usize> {
+        self.index_for_point(point, window)
+            .map(|index| self.utf16_from_byte(index))
     }
 }
 
@@ -2444,7 +3147,9 @@ impl Render for TextInput {
             rgb(0xededed)
         };
         let selection = self.selection();
-        let shown = if focused && selection.is_none() {
+        let marked = self.marked_range.clone();
+        let show_caret = focused && selection.is_none() && marked.is_none();
+        let shown = if show_caret {
             let mut out = String::new();
             for (index, ch) in self.value.char_indices() {
                 if index == self.cursor.min(self.value.len()) {
@@ -2462,12 +3167,35 @@ impl Render for TextInput {
         let mut el: Stateful<gpui::Div> = div()
             .id(ElementId::Name(format!("{}|{}", self.window_id, self.id).into()))
             .track_focus(&self.focus)
-            .on_mouse_down(MouseButton::Left, cx.listener(|this, _, window, cx| {
-                window.focus(&this.focus);
-                this.cursor = this.value.len();
-                this.anchor = this.cursor;
-                cx.notify();
-            }))
+            .cursor(CursorStyle::IBeam)
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, event: &MouseDownEvent, window, cx| {
+                    window.focus(&this.focus);
+                    let index = this
+                        .index_for_point(event.position, window)
+                        .unwrap_or_else(|| this.value.len());
+                    this.set_cursor(index, event.modifiers.shift);
+                    this.is_selecting = true;
+                    cx.notify();
+                }),
+            )
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|this, _: &MouseUpEvent, _window, cx| {
+                    if this.is_selecting {
+                        this.is_selecting = false;
+                        cx.notify();
+                    }
+                }),
+            )
+            .on_mouse_move(
+                cx.listener(|this, event: &MouseMoveEvent, window, cx| {
+                    if this.is_selecting {
+                        this.select_to_point(event.position, window, cx);
+                    }
+                }),
+            )
             .on_key_down(cx.listener(|this, event, window, cx| {
                 this.key(event, window, cx);
             }))
@@ -2488,17 +3216,98 @@ impl Render for TextInput {
                 .whitespace_nowrap();
         }
         el = apply_style(el, &self.style, false);
-        match selection {
-            Some((start, end)) if focused => {
-                let highlight = HighlightStyle {
-                    background_color: Some(rgba(0x7c9cff66).into()),
-                    ..Default::default()
-                };
-                el.child(
-                    StyledText::new(shown).with_highlights(vec![(start..end, highlight)]),
+
+        //
+        // Paint-time input handler: IME composition, character indexing and
+        // bounds for the candidate window all go through GPUI's platform
+        // input path. While a drag selection is active, also capture moves
+        // that leave the editor by registering window-level listeners.
+        let entity = cx.entity();
+        let capture = entity.clone();
+        let focus = self.focus.clone();
+        let overlay = div()
+            .absolute()
+            .top(px(0.0))
+            .left(px(0.0))
+            .w_full()
+            .h_full()
+            .child(
+                canvas(
+                    move |_, _, _| (),
+                    move |bounds, _, window, cx| {
+                        window.handle_input(
+                            &focus,
+                            ElementInputHandler::new(bounds, capture.clone()),
+                            cx,
+                        );
+                        capture.update(cx, |input, _cx| {
+                            input.last_bounds = Some(bounds);
+                        });
+                        if !capture.read(cx).is_selecting {
+                            return;
+                        }
+                        let moving = capture.clone();
+                        window.on_mouse_event(
+                            move |event: &MouseMoveEvent, phase, window, cx| {
+                                if !matches!(phase, DispatchPhase::Bubble) {
+                                    return;
+                                }
+                                let index = moving
+                                    .read(cx)
+                                    .index_for_point(event.position, window);
+                                if let Some(index) = index {
+                                    moving.update(cx, |input, cx| {
+                                        input.set_cursor(index, true);
+                                        cx.notify();
+                                    });
+                                }
+                            },
+                        );
+                        let releasing = capture.clone();
+                        window.on_mouse_event(
+                            move |_: &MouseUpEvent, phase, _window, cx| {
+                                if !matches!(phase, DispatchPhase::Bubble) {
+                                    return;
+                                }
+                                releasing.update(cx, |input, cx| {
+                                    if input.is_selecting {
+                                        input.is_selecting = false;
+                                        cx.notify();
+                                    }
+                                });
+                            },
+                        );
+                    },
                 )
+                .size_full(),
+            );
+        el = el.child(overlay);
+
+        let mut highlights: Vec<(Range<usize>, HighlightStyle)> = Vec::new();
+        if focused {
+            if let Some((start, end)) = selection {
+                highlights.push((
+                    start..end,
+                    HighlightStyle {
+                        background_color: Some(rgba(0x7c9cff66).into()),
+                        ..Default::default()
+                    },
+                ));
             }
-            _ => el.child(SharedString::from(shown)),
+            if let Some(range) = marked {
+                highlights.push((
+                    range,
+                    HighlightStyle {
+                        underline: Some(UnderlineStyle::default()),
+                        ..Default::default()
+                    },
+                ));
+            }
+        }
+        if highlights.is_empty() {
+            el.child(SharedString::from(shown))
+        } else {
+            el.child(StyledText::new(shown).with_highlights(highlights))
         }
     }
 }
@@ -2976,6 +3785,39 @@ macro_rules! key_action_binding {
     };
 }
 
+macro_rules! scoped_key_action_binding {
+    ($slot:expr, $stroke:expr, $context:expr; $($ty:ident => $index:expr),* $(,)?) => {
+        match $slot {
+            $($index => Some(KeyBinding::new($stroke, $ty, Some($context))),)*
+            _ => None,
+        }
+    };
+}
+
+/// A focus-context-scoped key binding. The context comes from the focused
+/// node's `keyContext` style, so the same stroke can mean different actions.
+fn scoped_key_binding(slot: usize, stroke: &str, context: &str) -> Option<KeyBinding> {
+    scoped_key_action_binding!(
+        slot, stroke, context;
+        KeyAction0 => 0, KeyAction1 => 1, KeyAction2 => 2, KeyAction3 => 3,
+        KeyAction4 => 4, KeyAction5 => 5, KeyAction6 => 6, KeyAction7 => 7,
+        KeyAction8 => 8, KeyAction9 => 9, KeyAction10 => 10, KeyAction11 => 11,
+        KeyAction12 => 12, KeyAction13 => 13, KeyAction14 => 14, KeyAction15 => 15,
+        KeyAction16 => 16, KeyAction17 => 17, KeyAction18 => 18, KeyAction19 => 19,
+        KeyAction20 => 20, KeyAction21 => 21, KeyAction22 => 22, KeyAction23 => 23,
+        KeyAction24 => 24, KeyAction25 => 25, KeyAction26 => 26, KeyAction27 => 27,
+        KeyAction28 => 28, KeyAction29 => 29, KeyAction30 => 30, KeyAction31 => 31,
+        KeyAction32 => 32, KeyAction33 => 33, KeyAction34 => 34, KeyAction35 => 35,
+        KeyAction36 => 36, KeyAction37 => 37, KeyAction38 => 38, KeyAction39 => 39,
+        KeyAction40 => 40, KeyAction41 => 41, KeyAction42 => 42, KeyAction43 => 43,
+        KeyAction44 => 44, KeyAction45 => 45, KeyAction46 => 46, KeyAction47 => 47,
+        KeyAction48 => 48, KeyAction49 => 49, KeyAction50 => 50, KeyAction51 => 51,
+        KeyAction52 => 52, KeyAction53 => 53, KeyAction54 => 54, KeyAction55 => 55,
+        KeyAction56 => 56, KeyAction57 => 57, KeyAction58 => 58, KeyAction59 => 59,
+        KeyAction60 => 60, KeyAction61 => 61, KeyAction62 => 62, KeyAction63 => 63,
+    )
+}
+
 /// A key binding for a named app action slot. Slots are 0..64.
 fn key_binding(slot: usize, stroke: &str) -> Option<KeyBinding> {
     key_action_binding!(
@@ -3198,6 +4040,20 @@ fn drain_actions(window_id: u64, window: &mut Window, cx: &mut App) {
                 let mut bindings = Vec::new();
                 for (slot, _name, stroke) in parse_key_spec(&spec) {
                     if let Some(binding) = key_binding(slot, &stroke) {
+                        bindings.push(binding);
+                    }
+                }
+                if !bindings.is_empty() {
+                    cx.bind_keys(bindings);
+                }
+            }
+            Action::BindKeysScoped(spec, context) => {
+                if gpui::KeyBindingContextPredicate::parse(&context).is_err() {
+                    continue;
+                }
+                let mut bindings = Vec::new();
+                for (slot, _name, stroke) in parse_key_spec(&spec) {
+                    if let Some(binding) = scoped_key_binding(slot, &stroke, &context) {
                         bindings.push(binding);
                     }
                 }
@@ -3944,6 +4800,17 @@ pub extern "C" fn gpui_bind_keys(value: *const u8) {
 }
 
 #[no_mangle]
+pub extern "C" fn gpui_bind_keys_scoped(value: *const u8, context: *const u8) {
+    let spec = bytes_string(value);
+    let context = bytes_string(context);
+    QUEUE.with(|queue| {
+        queue
+            .borrow_mut()
+            .push(Action::BindKeysScoped(spec, context))
+    });
+}
+
+#[no_mangle]
 pub extern "C" fn gpui_prompt(value: *const u8) {
     let parsed: Value = serde_json::from_str(&bytes_string(value)).unwrap_or_else(|_| json!({}));
     let window_id = current_window();
@@ -4243,6 +5110,65 @@ pub extern "C" fn gpui_scroll_offset(id: *const u8) -> *mut u8 {
             .to_string()
         }
         None => json!({ "x": 0.0, "y": 0.0 }).to_string(),
+    };
+    make_mbt_bytes(&text)
+}
+
+#[no_mangle]
+pub extern "C" fn gpui_scroll_extent(id: *const u8) -> *mut u8 {
+    let id = bytes_string(id);
+    let window_id = current_window();
+    let handle = SCROLL.with(|map| map.borrow().get(&(window_id, id)).cloned());
+    let text = match handle {
+        Some(handle) => {
+            let max = handle.max_offset();
+            let bounds = handle.bounds();
+            let offset = handle.offset();
+            let view_width = f32::from(bounds.size.width).max(0.0);
+            let view_height = f32::from(bounds.size.height).max(0.0);
+            let max_x = f32::from(max.width).max(0.0);
+            let max_y = f32::from(max.height).max(0.0);
+            json!({
+                "x": -f32::from(offset.x),
+                "y": -f32::from(offset.y),
+                "viewWidth": view_width,
+                "viewHeight": view_height,
+                "contentWidth": view_width + max_x,
+                "contentHeight": view_height + max_y,
+                "maxX": max_x,
+                "maxY": max_y,
+            })
+            .to_string()
+        }
+        None => json!({
+            "x": 0.0,
+            "y": 0.0,
+            "viewWidth": 0.0,
+            "viewHeight": 0.0,
+            "contentWidth": 0.0,
+            "contentHeight": 0.0,
+            "maxX": 0.0,
+            "maxY": 0.0,
+        })
+        .to_string(),
+    };
+    make_mbt_bytes(&text)
+}
+
+#[no_mangle]
+pub extern "C" fn gpui_node_bounds(id: *const u8) -> *mut u8 {
+    let id = bytes_string(id);
+    let window_id = current_window();
+    let bounds = NODE_BOUNDS.with(|map| map.borrow().get(&(window_id, id)).copied());
+    let text = match bounds {
+        Some(bounds) => json!({
+            "x": f32::from(bounds.origin.x),
+            "y": f32::from(bounds.origin.y),
+            "w": f32::from(bounds.size.width),
+            "h": f32::from(bounds.size.height),
+        })
+        .to_string(),
+        None => json!({ "x": 0.0, "y": 0.0, "w": 0.0, "h": 0.0 }).to_string(),
     };
     make_mbt_bytes(&text)
 }

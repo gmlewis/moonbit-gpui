@@ -845,7 +845,7 @@ fn canvas_page(p : Palette) -> @gpui.Node {
           12,
         ),
         muted(
-          p, "The editor has selection, clipboard and undo/redo; multi-window, dialogs, shortcuts, timers, paths and components are bound too.",
+          p, "The editor has IME, mouse caret, selection, clipboard and undo/redo; multi-window, dialogs, shortcuts, timers, paths and components are bound too.",
           12,
         ),
       ]),
@@ -1075,14 +1075,24 @@ fn App::settings(self : App, p : Palette) -> @gpui.Node {
           [
             tooltip(
               p,
+              "tip-left",
               "Hover for a tip",
-              "Built from a hover event and an absolute div.",
+              "Anchored to the label's measured bounds.",
               self.tip_open,
               fn(open) { self.tip_open = open },
             ),
             ghost_button(p, "Popover", fn(_) {
               self.popover_open = !self.popover_open
             }),
+            @gpui.spacer(),
+            tooltip(
+              p,
+              "tip-right",
+              "Near the edge",
+              "This tip snaps back inside the window.",
+              self.tip_right_open,
+              fn(open) { self.tip_right_open = open },
+            ),
           ],
           10,
         ),
@@ -1283,9 +1293,14 @@ fn App::lab_scroll(self : App, p : Palette) -> @gpui.Node {
       ),
     )
   }
-  let offset = @gpui.scroll_offset("cust-scroll").1
+  let extent = @gpui.scroll_extent("cust-scroll")
+  let shown_offset = if extent.offset_y > extent.max_y {
+    extent.max_y
+  } else {
+    extent.offset_y
+  }
   card(p, [
-    section_title(p, "Custom scrollbar", "window-level mouse drag"),
+    section_title(p, "Custom scrollbar", "measured extent, window-level drag"),
     @gpui.div()
     .flex_row()
     .gap(8)
@@ -1299,31 +1314,54 @@ fn App::lab_scroll(self : App, p : Palette) -> @gpui.Node {
       .child(vbox(rows, 4)),
     )
     .child(
-      custom_scrollbar(
-        p,
-        "cust-scroll",
-        520.0,
-        160.0,
-        offset,
-        fn() { self.scroll_dragging },
-        fn(value) { self.scroll_dragging = value },
-      ).h(160),
+      custom_scrollbar(p, "cust-scroll", fn() { self.scroll_dragging }, fn(
+        value,
+      ) {
+        self.scroll_dragging = value
+      }).h(160),
     ),
-    muted(p, "offset " + offset.to_int().to_string() + " px", 11),
+    muted(
+      p,
+      "offset " +
+      shown_offset.to_int().to_string() +
+      " of " +
+      extent.max_y.to_int().to_string() +
+      " px",
+      11,
+    ),
   ]).grow(1.0)
 }
 
 ///|
 fn lab_table(app : App, p : Palette) -> @gpui.Node {
-  let rows = table_rows(app.table_sort)
   card(p, [
-    section_title(p, "Data table", "sortable header over rows"),
-    data_table(p, ["NAME", "COUNT", "STATUS"], rows, app.table_sort, fn(
-      column,
-    ) {
-      app.table_sort = column
-      app.log("table sorted by column " + column.to_string())
-    }),
+    section_title(p, "Data table", "virtualized: 5,000 rows, sort and select"),
+    virtual_table(
+      p,
+      "lab-table",
+      ["NAME", "COUNT", "STATUS"],
+      table_count(),
+      180,
+      24,
+      app.table_sort,
+      app.table_selected,
+      fn(row, column) { table_cell(row, column, app.table_sort) },
+      fn(column) {
+        app.table_sort = column
+        app.log("table sorted by column " + column.to_string())
+      },
+      fn(row) {
+        app.table_selected = row
+        app.log("table row " + row.to_string() + " selected")
+      },
+    ),
+    muted(
+      p,
+      "row " +
+      (app.table_selected + 1).to_string() +
+      " · click or focus and use Up/Down/Home/End/PgUp/PgDn",
+      11,
+    ),
   ]).grow(1.0)
 }
 
@@ -1333,10 +1371,18 @@ fn lab_tree(app : App, p : Palette) -> @gpui.Node {
     section_title(p, "Tree", "expand and collapse rows"),
     tree_view(
       p,
+      "lab-tree",
       ["src", "examples"],
       ["main.mbt · view.mbt · components.mbt", "demo/ · hello/"],
       app.tree_open,
+      app.tree_selected,
       fn(index) { app.toggle_tree(index) },
+      fn(index) { app.tree_selected = index },
+    ),
+    muted(
+      p,
+      "selected node " + app.tree_selected.to_string() + " · Enter toggles",
+      11,
     ),
   ]).grow(1.0)
 }
@@ -1378,7 +1424,9 @@ fn App::lab_notes(self : App, p : Palette) -> @gpui.Node {
   card(p, [
     hbox(
       [
-        section_title(p, "Notes editor", "multi-line, selection, undo/redo"),
+        section_title(
+          p, "Notes editor", "IME, click-to-place caret, drag select, undo",
+        ),
         @gpui.spacer(),
         quiet_button(p, "Undo", fn(_) { @gpui.editor_undo("notes-editor") }),
         quiet_button(p, "Redo", fn(_) { @gpui.editor_redo("notes-editor") }),
@@ -1400,7 +1448,7 @@ fn App::lab_notes(self : App, p : Palette) -> @gpui.Node {
     .overflow_hidden(),
     muted(p, self.notes_info, 11),
     muted(
-      p, "↵ newline · Shift+arrows select · ⌘A/⌘C/⌘X/⌘V · ⌘Z/⇧⌘Z undo · Home/End/PgUp/PgDn",
+      p, "Click to place the caret, drag to select · IME composition · ↵ newline · Shift+arrows select · ⌘A/⌘C/⌘X/⌘V · ⌘Z/⇧⌘Z undo · Home/End/PgUp/PgDn",
       11,
     ),
   ]).grow(1.0)
@@ -1742,6 +1790,10 @@ fn lab_style(p : Palette) -> @gpui.Node {
       .active_bg(p.success)
       .cursor_pointer()
       .hover_style("borderRadius", @json.Json::number(999.0))
+      .hover_style("paddingLeft", @json.Json::number(14.0))
+      .hover_style("fontSize", @json.Json::number(13.0))
+      .hover_style("shadow", @json.Json::string("md"))
+      .active_style("fontSize", @json.Json::number(11.0))
       .flex_row()
       .items_center()
       .px(8)
@@ -1832,6 +1884,30 @@ fn App::lab_clocks(self : App, p : Palette) -> @gpui.Node {
 }
 
 ///|
+/// A focusable chip that installs a key context. While it has focus, the
+/// scoped ⇧⌘K binding fires that scope's action only.
+fn keyed_scope(
+  p : Palette,
+  id : String,
+  label_text : String,
+  context : String,
+) -> @gpui.Node {
+  @gpui.div()
+  .named(id)
+  .key_context(context)
+  .focusable(tab_index=3)
+  .focus_ring(p.accent, width=2)
+  .px(12)
+  .py(7)
+  .rounded(8)
+  .bg(p.sunken)
+  .cursor_pointer()
+  .hover_bg(p.raised)
+  .on_click(fn(_) { @gpui.focus(id) })
+  .child(@gpui.text_view(label_text).text_size(12).text_color(p.ink))
+}
+
+///|
 fn App::lab_window(self : App, p : Palette) -> @gpui.Node {
   card(p, [
     section_title(p, "Window events", "options and live events"),
@@ -1842,6 +1918,14 @@ fn App::lab_window(self : App, p : Palette) -> @gpui.Node {
       12,
     ),
     muted(p, "key action: " + self.action_note, 12),
+    muted(p, "⇧⌘K scope: " + self.context_note, 12),
+    hbox(
+      [
+        keyed_scope(p, "ctx-alpha", "Alpha scope", "AlphaKeys"),
+        keyed_scope(p, "ctx-beta", "Beta scope", "BetaKeys"),
+      ],
+      8,
+    ),
     hbox(
       [
         ghost_button(p, "Focus A", fn(_) { @gpui.focus("focus-a") }),

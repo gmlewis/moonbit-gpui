@@ -277,6 +277,27 @@ pub fn Node::on_mouse_window(self : Node, kinds : String) -> Node {
 }
 
 ///|
+/// Records this node's measured bounds each frame. Read them with
+/// `node_bounds` to anchor tooltips and popovers to real geometry.
+pub fn Node::capture_bounds(self : Node) -> Node {
+  let fields = match self.data {
+    @json.Json::Object(fields) => fields
+    _ => Map([])
+  }
+  fields.set("captureBounds", @json.Json::boolean(true))
+  self.data = @json.Json::object(fields)
+  self
+}
+
+///|
+/// Gives the node a key context. Scoped shortcuts installed with
+/// `bind_keys_scoped` fire only while a node with that context has focus.
+pub fn Node::key_context(self : Node, context : String) -> Node {
+  self.style.set("keyContext", @json.Json::string(context))
+  self
+}
+
+///|
 /// Places a child next to `(x, y)` in window coordinates, avoiding the window
 /// edges. Use it for popovers, dropdowns and tooltips. `priority` above zero
 /// also defers painting above later siblings.

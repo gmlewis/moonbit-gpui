@@ -65,6 +65,7 @@ gpui_animation_state(id : Int64) -> Bytes
 gpui_easing_at(easing : Bytes, t : Double) -> Double
 gpui_set_menus(json : Bytes)
 gpui_bind_keys(spec : Bytes)
+gpui_bind_keys_scoped(spec : Bytes, context : Bytes)
 gpui_prompt(json : Bytes)
 gpui_prompt_for_paths(json : Bytes)
 gpui_prompt_for_new_path(json : Bytes)
@@ -76,6 +77,8 @@ gpui_focused_id() -> Bytes
 gpui_scroll_to(id : Bytes, x : Double, y : Double)
 gpui_scroll_index(id : Bytes, index : Int32)
 gpui_scroll_offset(id : Bytes) -> Bytes
+gpui_scroll_extent(id : Bytes) -> Bytes      // content/view/max/offset sizes
+gpui_node_bounds(id : Bytes) -> Bytes        // last paint-time bounds
 gpui_list_offset(id : Bytes) -> Bytes
 gpui_editor_undo(id : Bytes)
 gpui_editor_redo(id : Bytes)
@@ -116,17 +119,25 @@ per-window FIFO queue because `Window::prompt` may not be re-entered.
 ```
 
 Input and editor nodes are cached as `Entity<TextInput>` in each Rust root.
-`TextInput` dispatches `change` with `{"value","cursor","anchor","selected",
-"lines"}`. The single-line `input` submits on Enter; the multi-line `editor`
-inserts a newline and submits on ⌘Enter. Both support Shift+arrow selection,
+`TextInput` implements GPUI's `EntityInputHandler` and registers an
+`ElementInputHandler` from a paint-time canvas, so IME marked text, the IME
+candidate window and UTF-16 indexing work through the platform. It dispatches
+`change` with `{"value","cursor","anchor","selected","lines"}`. The single-line
+`input` submits on Enter; the multi-line `editor` inserts a newline (through
+the platform input path, so an IME commit on Enter does not add one) and
+submits on ⌘Enter. Both support click-to-place caret, drag selection (including
+outside the field via window-level listeners), Shift+arrow selection,
 Home/End (⌘Home/End for the document), Up/Down, PgUp/PgDn, ⌘A, ⌘C/⌘X/⌘V,
-⌘Z/⇧⌘Z and ⌘Y. The editor paints its selection with `StyledText` highlights.
+⌘Z/⇧⌘Z and ⌘Y. The editor paints selection and marked text with `StyledText`
+highlights.
 
-Images use a filesystem `AssetSource` that tries the path as-is, then
-`CARGO_MANIFEST_DIR/../../path`. `img_request` shows its first child as a
-loading skeleton for about 150 ms after first sight, then the image; a missing
-file shows the second child as the fallback. SVG assets are tinted with the
-node's text color. Canvas ops are fractions of the canvas box; rects use
+Images load through GPUI's real asset system (`use_asset` with
+`ImgResourceLoader` and the filesystem `AssetSource`, which tries the path as
+is, then `CARGO_MANIFEST_DIR/../../path`). While an asset is pending,
+`img_request` renders its first child; once it decodes, the image is drawn; a
+missing file renders the second child as the fallback. There is no timer
+heuristic, and a cached image draws on the first frame without a loading
+flash. SVG assets are tinted with the node's text color. Canvas ops are fractions of the canvas box; rects use
 rounded quads, circles are painted from `radius`, lines and paths use stroked
 or filled `PathBuilder` paths, and text is shaped and painted by GPUI's text
 system. Path commands are `move`, `line`, `quad`, `cubic`, `arc` and `close`,
@@ -143,6 +154,16 @@ from the edges; `priority` also defers painting above later siblings.
 window-level mouse listeners during paint and dispatches `mouseWindow` events
 with coordinates relative to the node and its measured width/height, so a drag
 keeps working after the pointer leaves the element.
+
+A node marked with `capture_bounds()` sets `data.captureBounds`. During paint a
+full-size canvas records its bounds keyed by `(window, id)`; `node_bounds(id)`
+returns them one frame later. `anchored` plus captured bounds is how the demo
+tooltip follows its label and snaps inside the window.
+
+A focusable node can carry a key context through the `keyContext` style.
+`bind_keys_scoped(context, spec)` installs bindings that fire only while the
+focused node has that context, so one stroke can resolve to different actions
+in different parts of the UI.
 
 ### Style keys
 
@@ -166,14 +187,21 @@ keeps working after the pointer leaves the element.
 `backgroundGradient.colorSpace` (`srgb|oklab`), `underlineColor`,
 `underlineThickness`, `underlineWavy`, `strikethroughColor`,
 `strikethroughThickness`, `whiteSpace` (`normal|nowrap`), `textOverflow`
-(`truncate`), and nested `hoverStyle`/`activeStyle`/`focusStyle` objects that
-can change background, color, border, radius, opacity and text decorations.
-Named CSS colors (`white`, `black`, `red`, `green`, `blue`, `gray`, `yellow`,
-`orange`, `purple`, `pink`, `teal`, `cyan`) and `transparent` are accepted
-alongside hex.
+(`truncate`), `keyContext`, and nested `hoverStyle`/`activeStyle`/`focusStyle`
+objects.
 
-Hover background and color are merged into one `.hover(...)` closure. A font
-size sets a `1.3×` line height only when `lineHeight` is absent.
+The refinement objects accept the same keys as the base style for layout,
+spacing, size, paint and text: display/flex/grid/position, width/height/min/max,
+padding/margin/inset/gap, flex grow/shrink/basis, background, borders, corner
+radii, shadow, opacity, overflow, cursor, font size/family/weight/style,
+line height/clamp, white space, text align, underline and strikethrough. Each
+property is optional, so a refinement that stops matching restores the base
+style; hover background/color and `hoverStyle` now merge into one `.hover`
+closure (likewise active). Named CSS colors (`white`, `black`, `red`, `green`,
+`blue`, `gray`, `yellow`, `orange`, `purple`, `pink`, `teal`, `cyan`) and
+`transparent` are accepted alongside hex.
+
+A font size sets a `1.3×` line height only when `lineHeight` is absent.
 
 ### Event payload
 
@@ -240,7 +268,8 @@ with coordinates as fractions of the canvas box. Vector paths use
 
 Builders on `Node`:
 
-- identity: `named(id)` for stable ids used by `focus`/`scroll_to`
+- identity: `named(id)` for stable ids used by `focus`/`scroll_to`,
+  `capture_bounds()` for measured bounds, `key_context(name)` for scoped keys
 - children: `child`, `children`
 - events: `on`, `on_click`, `on_mouse_down`, `on_mouse_up`, `on_mouse_move`,
   `on_mouse_window(kinds)`, `on_hover`, `on_scroll`, `on_key_down`, `on_key_up`,
@@ -312,6 +341,7 @@ Shortcuts, dialogs, timers, clipboard and displays:
 
 ```moonbit
 @gpui.bind_keys("cmd-s=save; cmd-o=open")   // keyboard fires a keyAction event
+@gpui.bind_keys_scoped("AlphaKeys", "cmd-shift-k=alpha")  // focus-scoped
 @gpui.menu_action_with_key("Save", 11, "cmd-s")  // macOS displays the shortcut
 
 @gpui.open_paths(request_id=1L, prompt="Choose a file")
@@ -319,9 +349,9 @@ Shortcuts, dialogs, timers, clipboard and displays:
 @gpui.open_paths(request_id=3L, multiple=true)                  // multi-select
 @gpui.new_path(request_id=10L, suggested_name="notes.txt")
 
-@gpui.tick(7L, 250)        // repeating; timerEvent {timerKind:"tick"}
+@gpui.tick(7L, 250)        // repeating; timer event with timerKind "tick"
 @gpui.tick_stop(7L)
-@gpui.delay(8L, 800)       // one-shot; timerEvent {timerKind:"delay"}
+@gpui.delay(8L, 800)       // one-shot; timer event with timerKind "delay"
 @gpui.delay_cancel(8L)
 @gpui.animation(9L, 2000, "easeInOut")
 @gpui.animation_pause(9L); @gpui.animation_resume(9L); @gpui.animation_stop(9L)
@@ -347,6 +377,8 @@ Focus, scrolling, menus and prompts:
 
 @gpui.scroll_to("activity-scroller", 0.0, 0.0)   // pixels scrolled, clamped
 @gpui.scroll_offset("activity-scroller")         // (x, y) scrolled so far
+@gpui.scroll_extent("activity-scroller")         // content/view/max/offset
+@gpui.node_bounds("tip-right")                   // last measured node bounds
 @gpui.scroll_to_index("demo-rows", 9999)
 @gpui.list_offset("demo-rows")             // (top row, y)
 
@@ -387,10 +419,17 @@ fire their macOS shortcut.
 `@gpui.input` is a focusable single-line field. `@gpui.editor` is a
 multi-line field with selection (`StyledText` highlight), line moves,
 Home/End/PgUp/PgDn, clipboard cut/copy/paste, and an undo/redo stack; Enter
-inserts a newline and ⌘Enter submits. Both are still built on GPUI's raw key
-events rather than `EntityInputHandler`: IME composition and point-based mouse
-caret placement are not implemented, and clicking either field puts the caret
-at the end.
+inserts a newline and ⌘Enter submits. Both use GPUI's
+`EntityInputHandler`/`ElementInputHandler` path registered during paint, so
+IME composition is routed through the platform: marked text is underlined and
+repainted without committing, and the commit produces one `change` event.
+Clicking places the caret from the shaped line's index/point mapping (with
+wrapping and padding accounted for), and dragging selects, including when the
+pointer leaves the field.
+
+Focus-scoped keys use the same context model as GPUI: a focusable node with
+`.key_context("Name")` matches `bind_keys_scoped("Name", spec)` only while it
+has focus. The demo maps ⇧⌘K to two different actions from two contexts.
 
 ## Demo
 
@@ -402,26 +441,100 @@ at the end.
   rounded/shadow/opacity/per-side-border swatches, hover/active buttons,
   scrolling list, absolute-positioned modal
 - **Canvas** — painted bars, dots, text and grid; a Bezier area chart with a
-  dashed guide and an arc; three-column grid; local PNG; loading skeleton and
-  missing-image fallback
+  dashed guide and an arc; three-column grid; a local PNG loaded through GPUI's
+  asset system, its loading state, and the missing-image fallback
 - **Timeline** — keyboard focus report, laps, explanation
 - **Settings** — themes, accents, window controls and live geometry
   readout, multi-window (floating inspector, popup palette), native file and
-  folder dialogs plus a two-prompt queue, checkbox/slider/progress/tooltip
-  components, an anchored popover, clipboard round-trip, display list, font
-  scale
+  folder dialogs plus a two-prompt queue, checkbox/slider/progress components,
+  anchored tooltips (one near the right edge, which snaps inside), an anchored
+  popover, clipboard round-trip, display list, font scale
 - **About** — what the binding offers and where it stops
 - **Lab** — 10,000-row virtual list, drag and drop, focus/tab order, gradient
   and tinted SVG, opacity animation, rich text, a multi-line notes editor with
-  undo/redo, styled runs, style-depth gallery (corner radii, grid spans, slash
-  pattern, OKLab gradient, wavy underline, truncation, focus refinement),
-  tick/delay/animation clocks, custom scrollbar, sortable data table, tree,
-  keyboard list navigation, and live window/menu/prompt/path/clipboard
-  readouts
+  IME composition, click-to-place caret, drag selection and undo/redo, styled
+  runs, style-depth gallery (corner radii, grid spans, slash pattern, OKLab
+  gradient, wavy underline, truncation, focus refinement, a hover refinement
+  that changes padding, font size and shadow then restores), tick/delay/
+  animation clocks, a measured custom scrollbar, a virtualized 5,000-row
+  sortable/selectable data table, a selectable keyboard tree, keyboard list
+  navigation, key-context scopes (⇧⌘K resolves differently in Alpha and Beta
+  scopes), and live window/menu/prompt/path/clipboard readouts
 
 Keyboard: `⌘1`–`⌘7` switch pages, `⌘T` cycles the theme, `⌘K` opens the
-palette, `⇧⌘I` opens the inspector, Tab moves focus, `Esc` closes the modal.
+palette, `⇧⌘I` opens the inspector, `⇧⌘K` fires the focused key context, Tab
+moves focus, `Esc` closes the modal.
 The File menu carries Open… (⌘O), Save (⌘S), Save As… (⇧⌘S) and Quit (⌘Q).
+
+## Manual checklist
+
+Run `./build.sh && moon run examples/demo`, then check each item. Verified on
+this machine at 1180×820 and 1000×700 content sizes (window 32 px taller), with
+app-only `screencapture -R` images.
+
+Windows and application
+
+- [x] Main window opens at 1180×820, title “MoonBit × gpui”.
+- [x] `⇧⌘I` opens the floating inspector; its geometry readout matches the
+      window; shared counter/theme update both windows.
+- [x] `⌘K` opens the resizable-off popup palette; theme buttons change the main
+      window live; Close closes only the palette.
+- [x] Inspector “Close window” closes only the inspector; closing the last
+      window quits.
+- [x] Resize the main window; `resize`/`moved` readouts update; min size holds.
+
+Menus, shortcuts, dialogs
+
+- [x] ⌘1–⌘7 switch pages; ⌘T cycles themes; ⌘K and ⇧⌘I fire key actions.
+- [x] File menu accelerators ⌘O/⌘S/⇧⌘S/⌘Q fire their menu ids.
+- [x] Open file/folder/multi-select and Save As dialogs open and report
+      cancel/paths.
+- [x] Two prompts requested in one frame appear one after the other.
+
+Text input and editor
+
+- [x] Todo input accepts typing; Enter adds the todo with one character per
+      keystroke (no duplication).
+- [x] Editor accepts typing, Enter newline, ⌘Enter submit path, Home/End,
+      PgUp/PgDn, Shift+arrow selection, cut/copy/paste, multi-line paste,
+      ⌘Z/⇧⌘Z/⌘Y.
+- [x] Click mid-text places the caret at the clicked character; drag-select
+      highlights the range; dragging outside the field keeps selecting.
+- [x] Japanese Romaji IME shows marked text (underlined) and the candidate
+      window; committing inserts the composition once and does not add a
+      newline; the change event and line/cursor readout update.
+
+Components
+
+- [x] Checkbox, slider (drag past either end), progress bar, tooltip hover.
+- [x] Both tooltips anchor under their labels via measured bounds; the
+      right-edge tip snaps back inside the window.
+- [x] Popover appears above siblings at its anchored position.
+- [x] Custom scrollbar thumb size/position match the measured extent; dragging
+      and clicking clamp at 0 and the maximum (356 px in the demo).
+- [x] Virtual table scrolls 5,000 rows, sorts by header, selects by click and
+      with Up/Down/Home/End/PgUp/PgDn, and scrolls the selection into view.
+- [x] Tree selects a row, Enter toggles expansion, Up/Down move selection.
+- [x] Keyboard list Home/End/PgUp/PgDn scroll the virtual list.
+
+Rendering and integration
+
+- [x] Canvas bars, lines, circles, text, cubic Bézier fill, dashed guide and
+      arc render; grid column spans render.
+- [x] Local PNG loads through the asset loader; missing asset shows the
+      fallback; no loading flash once cached.
+- [x] Rich runs show color/weight/slant/underline/background/strikethrough.
+- [x] Style-depth gallery: corner radii, slash pattern, OKLab gradient, wavy
+      underline, row/col spans, truncation, focus refinement; hover
+      refinement changes padding/font size/shadow and restores on leave.
+- [x] Tick, delay and animation clocks run; pause/resume/stop and eased phase.
+- [x] Scoped ⇧⌘K reports “alpha context fired” with the Alpha chip focused and
+      “beta context fired” with the Beta chip focused.
+- [x] Clipboard write/read round trip; display list reports the primary
+      display.
+- [x] Drag the chip onto the drop zone; payload arrives in a `drop` event.
+- [x] Every page and both extra windows were reviewed at both sizes for
+      clipping, overlap, dead controls and scroll traps.
 
 ## Comparison with `gmlewis/gpuix-svelte`
 
@@ -437,7 +550,7 @@ The developer experience differs sharply.
 | UI primitives | HTML tags mapped to GPUI, Svelte components | direct `gpui::Div`/text, hand-written fluent DSL |
 | Styling | CSS text (`<style>` or inline), CSS vars | typed builder methods serialized to JSON |
 | Components | `Scroller`, `Portal`, `Tooltip`, `Popover` ready-made | scrolling, grid, modal, virtual list, menus, prompts, drag and drop |
-| Text input | real `<input>` with Svelte binding | focusable input entity with caret, arrows, clipboard; no IME |
+| Text input | real `<input>` with Svelte binding | input/editor entities with IME, mouse caret, selection, clipboard, undo |
 | Canvas / images | via gpuix-svelte or Svelte | canvas rects/circles/lines/text, local images, tinted SVG |
 | Focus | browser focus | `focus`, tab order, focus ring, `focus`/`blur` events |
 | Animation | CSS transitions | opacity animation and easing through GPUI |
@@ -456,9 +569,14 @@ surface.
   and windowing flags.
 - The tree is serialized to JSON every frame. It is fine for a demo; a
   retained/imperative tree API would be the next step for large apps.
-- Text input and the editor have no IME composition and no point-based mouse
-  caret placement or drag-select; clicking puts the caret at the end. A full
-  `EntityInputHandler`/`ElementInputHandler` port is the next step.
+- The editor maps a point to a text index by re-shaping the value with GPUI's
+  `shape_text` at the element's measured width. It accounts for explicit
+  newlines and wrapping, but it is a per-click layout rather than a cached
+  retained layout; extremely large documents pay for that shaping on each
+  click.
+- IME verification requires an installed input method. The Japanese Romaji IME
+  was enabled temporarily for testing (marked text, candidate window and
+  commit were observed, and the input source was restored afterward).
 - Font features are limited to turning `calt` ligatures off; arbitrary
   OpenType feature tags (`font_features`) are not exposed.
 - One MoonBit `App` object backs every window. Views branch on `window_id()`
@@ -478,8 +596,10 @@ surface.
 - Animations are opacity-only as a style, but named animation clocks expose an
   eased phase the app can drive any layout value with.
 - Image and SVG paths are resolved against the working directory, then against
-  the repository root; a packaged app should pass absolute paths. Loading
-  state is a short first-frame skeleton, not a real asset-loading callback.
+  the repository root; a packaged app should pass absolute paths. Images go
+  through GPUI's asynchronous asset loader, so the first frame of a never-seen
+  asset shows the `img_request` loading child; cached assets draw immediately.
+  `data:` URLs are not decoded (filesystem assets only).
 - Clipboard reads are asynchronous: `request_clipboard()` dispatches a
   `clipboard` event, while `read_clipboard()` returns the last cached value.
   Displays report id and bounds only (no per-display scale or color space).
@@ -502,8 +622,9 @@ event.mbt                   Event parsing
 event_test.mbt, style_test.mbt   headless unit tests
 native/gpui_shim/           Rust GPUI → C ABI static library
 examples/demo/              the seven-page demo
-examples/demo/components.mbt  checkbox, slider, progress, scrollbar, tooltip,
-                            data table, tree, keyboard list
+examples/demo/components.mbt  checkbox, slider, progress, measured scrollbar,
+                            anchored tooltip, virtual/array data table, tree,
+                            keyboard list
 examples/hello/             a small counter smoke test
 assets/                     the mascot PNG and the tintable logo SVG
 build.sh, run.sh            shim build + native run

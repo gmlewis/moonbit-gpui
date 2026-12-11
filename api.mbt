@@ -757,6 +757,13 @@ pub fn bind_keys(spec : String) -> Unit {
   gpui_bind_keys_ffi(@utf8.encode(spec))
 }
 
+///|
+/// Installs shortcuts that only fire while the focused node's `keyContext`
+/// style matches `context`. The same stroke can be bound in several contexts.
+pub fn bind_keys_scoped(context : String, spec : String) -> Unit {
+  gpui_bind_keys_scoped_ffi(@utf8.encode(spec), @utf8.encode(context))
+}
+
 // ---------------------------------------------------------------------------
 // Prompts
 // ---------------------------------------------------------------------------
@@ -916,6 +923,79 @@ pub fn scroll_offset(id : String) -> (Double, Double) {
     @json.Json::Object(fields) =>
       (number_or(fields, "x"), number_or(fields, "y"))
     _ => (0.0, 0.0)
+  }
+}
+
+///|
+/// Measured geometry of a scrollable node: the content and viewport sizes,
+/// the current offset and the maximum offset. Use it to size a scrollbar.
+pub struct ScrollExtent {
+  offset_x : Double
+  offset_y : Double
+  content_width : Double
+  content_height : Double
+  view_width : Double
+  view_height : Double
+  max_x : Double
+  max_y : Double
+}
+
+///|
+/// Reads the measured scroll extent of a scrollable node.
+pub fn scroll_extent(id : String) -> ScrollExtent {
+  let empty = {
+    offset_x: 0.0,
+    offset_y: 0.0,
+    content_width: 0.0,
+    content_height: 0.0,
+    view_width: 0.0,
+    view_height: 0.0,
+    max_x: 0.0,
+    max_y: 0.0,
+  }
+  let text = @utf8.decode_lossy(gpui_scroll_extent_ffi(@utf8.encode(id)))
+  let json = @json.parse(text) catch { _ => return empty }
+  match json {
+    @json.Json::Object(fields) =>
+      {
+        offset_x: number_or(fields, "x"),
+        offset_y: number_or(fields, "y"),
+        content_width: number_or(fields, "contentWidth"),
+        content_height: number_or(fields, "contentHeight"),
+        view_width: number_or(fields, "viewWidth"),
+        view_height: number_or(fields, "viewHeight"),
+        max_x: number_or(fields, "maxX"),
+        max_y: number_or(fields, "maxY"),
+      }
+    _ => empty
+  }
+}
+
+///|
+/// The measured bounds of a node that called `capture_bounds`, in window
+/// coordinates. Values are one frame behind.
+pub struct NodeBounds {
+  x : Double
+  y : Double
+  width : Double
+  height : Double
+}
+
+///|
+/// The last measured bounds of a node marked with `capture_bounds`.
+pub fn node_bounds(id : String) -> NodeBounds {
+  let empty = { x: 0.0, y: 0.0, width: 0.0, height: 0.0, }
+  let text = @utf8.decode_lossy(gpui_node_bounds_ffi(@utf8.encode(id)))
+  let json = @json.parse(text) catch { _ => return empty }
+  match json {
+    @json.Json::Object(fields) =>
+      {
+        x: number_or(fields, "x"),
+        y: number_or(fields, "y"),
+        width: number_or(fields, "w"),
+        height: number_or(fields, "h"),
+      }
+    _ => empty
   }
 }
 

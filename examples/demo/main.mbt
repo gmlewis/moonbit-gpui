@@ -5,6 +5,12 @@ fn main {
   let app = App::new()
   app.install_menus()
   @gpui.bind_keys("cmd-k=palette; cmd-shift-i=inspector")
+
+  //
+  // The same stroke resolves differently depending on the focused node's
+  // key context.
+  @gpui.bind_keys_scoped("AlphaKeys", "cmd-shift-k=alpha-context")
+  @gpui.bind_keys_scoped("BetaKeys", "cmd-shift-k=beta-context")
   @gpui.run_with_options(
     fn() { app.window_view() },
     fn(event) { handle(app, event) },

@@ -133,6 +133,10 @@ extern "C" fn gpui_set_menus_ffi(value : Bytes) = "gpui_set_menus"
 extern "C" fn gpui_bind_keys_ffi(value : Bytes) = "gpui_bind_keys"
 
 ///|
+#borrow(value, context)
+extern "C" fn gpui_bind_keys_scoped_ffi(value : Bytes, context : Bytes) = "gpui_bind_keys_scoped"
+
+///|
 #borrow(value)
 extern "C" fn gpui_prompt_ffi(value : Bytes) = "gpui_prompt"
 
@@ -175,6 +179,14 @@ extern "C" fn gpui_scroll_offset_ffi(id : Bytes) -> Bytes = "gpui_scroll_offset"
 ///|
 #borrow(id)
 extern "C" fn gpui_list_offset_ffi(id : Bytes) -> Bytes = "gpui_list_offset"
+
+///|
+#borrow(id)
+extern "C" fn gpui_scroll_extent_ffi(id : Bytes) -> Bytes = "gpui_scroll_extent"
+
+///|
+#borrow(id)
+extern "C" fn gpui_node_bounds_ffi(id : Bytes) -> Bytes = "gpui_node_bounds"
 
 ///|
 #borrow(id)

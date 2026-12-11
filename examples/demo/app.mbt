@@ -59,9 +59,13 @@ pub struct App {
   mut slider_value : Int32
   mut slider_dragging : Bool
   mut tip_open : Bool
+  mut tip_right_open : Bool
   mut popover_open : Bool
   mut table_sort : Int32
+  mut table_selected : Int32
   mut tree_open : Array[Bool]
+  mut tree_selected : Int32
+  mut context_note : String
   mut scroll_dragging : Bool
   mut clock_ticks : Int32
   mut anim_playing : Bool
@@ -111,9 +115,13 @@ pub fn App::new() -> App {
     slider_value: 40,
     slider_dragging: false,
     tip_open: false,
+    tip_right_open: false,
     popover_open: false,
     table_sort: 0,
+    table_selected: 0,
     tree_open: [true, false],
+    tree_selected: 0,
+    context_note: "none",
     scroll_dragging: false,
     clock_ticks: 0,
     anim_playing: false,
@@ -483,6 +491,14 @@ pub fn App::note_action(self : App, event : @gpui.Event) -> Unit {
       self.log("saved (⌘S action)")
     }
     "open" => @gpui.open_paths(request_id=1L, prompt="Choose a file")
+    "alpha-context" => {
+      self.context_note = "alpha context fired"
+      self.log("scoped action: alpha")
+    }
+    "beta-context" => {
+      self.context_note = "beta context fired"
+      self.log("scoped action: beta")
+    }
     _ => ()
   }
 }
@@ -553,6 +569,34 @@ pub fn table_rows(sort : Int32) -> Array[Array[String]] {
         ["Delta", "5", "done"],
         ["Gamma", "2", "ready"],
       ]
+  }
+}
+
+///|
+/// The number of rows behind the virtual table in the Lab.
+pub fn table_count() -> Int32 {
+  5000
+}
+
+///|
+/// One virtual-table cell. The record order follows the active sort column, so
+/// re-sorting never materializes the array.
+pub fn table_cell(row : Int32, column : Int32, sort : Int32) -> String {
+  let count = table_count()
+  let record = match sort {
+    1 => row * 7919 % count
+    2 => count - 1 - row
+    _ => row
+  }
+  match column {
+    1 => (record * 37 % 1000).to_string()
+    2 =>
+      match record % 3 {
+        0 => "ready"
+        1 => "waiting"
+        _ => "done"
+      }
+    _ => "Item " + record.to_string()
   }
 }
 

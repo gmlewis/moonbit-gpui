@@ -24,6 +24,8 @@ pub fn animation_stop(Int64) -> Unit
 
 pub fn bind_keys(String) -> Unit
 
+pub fn bind_keys_scoped(String, String) -> Unit
+
 pub fn blur() -> Unit
 
 pub fn canvas(Array[CanvasOp], Int32, Int32) -> Node
@@ -110,6 +112,8 @@ pub fn minimize() -> Unit
 
 pub fn new_path(request_id~ : Int64, directory? : String, suggested_name? : String) -> Unit
 
+pub fn node_bounds(String) -> NodeBounds
+
 pub fn open_paths(request_id~ : Int64, files? : Bool, directories? : Bool, multiple? : Bool, prompt? : String) -> Unit
 
 pub fn open_window(RunOptions) -> Unit
@@ -147,6 +151,8 @@ pub fn run(() -> Node, (Event) -> Unit, title? : String, width? : Int32, height?
 pub fn run_with_options(() -> Node, (Event) -> Unit, RunOptions) -> Unit
 
 pub fn scale_factor() -> Double
+
+pub fn scroll_extent(String) -> ScrollExtent
 
 pub fn scroll_offset(String) -> (Double, Double)
 
@@ -322,6 +328,7 @@ pub fn Node::border_left(Self, Int32) -> Self
 pub fn Node::border_right(Self, Int32) -> Self
 pub fn Node::border_top(Self, Int32) -> Self
 pub fn Node::bottom(Self, Int32) -> Self
+pub fn Node::capture_bounds(Self) -> Self
 pub fn Node::child(Self, Self) -> Self
 pub fn Node::children(Self, Array[Self]) -> Self
 pub fn Node::col_span(Self, Int32) -> Self
@@ -358,6 +365,7 @@ pub fn Node::justify_between(Self) -> Self
 pub fn Node::justify_center(Self) -> Self
 pub fn Node::justify_end(Self) -> Self
 pub fn Node::justify_start(Self) -> Self
+pub fn Node::key_context(Self, String) -> Self
 pub fn Node::left(Self, Int32) -> Self
 pub fn Node::line_clamp(Self, Int32) -> Self
 pub fn Node::line_height(Self, Int32) -> Self
@@ -423,6 +431,13 @@ pub fn Node::w_full(Self) -> Self
 pub fn Node::w_percent(Self, Double) -> Self
 pub fn Node::white_space(Self, String) -> Self
 
+pub struct NodeBounds {
+  x : Double
+  y : Double
+  width : Double
+  height : Double
+}
+
 pub enum NodeKind {
   Element
   Text
@@ -468,6 +483,17 @@ pub fn RunOptions::tag(Self, String) -> Self
 pub fn RunOptions::title(Self, String) -> Self
 pub fn RunOptions::titlebar(Self, String) -> Self
 pub fn RunOptions::to_json(Self) -> @json.Json
+
+pub struct ScrollExtent {
+  offset_x : Double
+  offset_y : Double
+  content_width : Double
+  content_height : Double
+  view_width : Double
+  view_height : Double
+  max_x : Double
+  max_y : Double
+}
 
 pub struct Style {
   props : Map[String, @json.Json]
