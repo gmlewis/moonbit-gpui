@@ -633,3 +633,15 @@ test-all.sh                 build + moon test
 ```
 
 Apache-2.0.
+
+## Status
+
+Built and tested with this MoonBit toolchain:
+
+```bash
+$ moon version --all
+moon 0.1.20261207 (454d7df 2026-12-07) ~/.moon/bin/moon
+moonc v1.0.0-rc2+ca74ebe6d (2026-12-04) ~/.moon/bin/moonc
+moonrun 0.1.20261207 (454d7df 2026-12-07) ~/.moon/bin/moonrun
+
+```
