@@ -22,11 +22,13 @@ case "$(uname -s)" in
       -lobjc -liconv
     ;;
   Linux)
-    # gpui's Linux backend talks to Wayland via dlopen(); the only system
-    # library we link directly is xkbcommon (libxkbcommon-dev on Debian/Ubuntu).
+    # gpui's Linux backend talks to Wayland via dlopen(). The remaining
+    # system libraries linked directly: xkbcommon (keyboard), fontconfig and
+    # freetype (font loading via font-kit).
+    #   libxkbcommon-dev libfontconfig-dev libfreetype-dev on Debian/Ubuntu.
     exec cc "$@" \
       -L"$SHIM_LIB_DIR" -lgpui_shim \
-      -lxkbcommon -ldl -lm
+      -lxkbcommon -lfontconfig -lfreetype -ldl -lm
     ;;
   *)
     echo "mooncc: unsupported operating system '$(uname -s)'." >&2

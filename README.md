@@ -79,8 +79,9 @@ silently run stale code.
 Ubuntu/Debian dependencies:
 
 ```bash
-sudo apt-get install -y build-essential pkg-config libxkbcommon-dev \
-  libwayland-dev libvulkan-dev
+sudo apt-get install -y build-essential pkg-config binutils \
+  libxkbcommon-dev libwayland-dev libvulkan-dev \
+  libfontconfig-dev libfreetype-dev
 ```
 
 Then build and run as usual:
@@ -97,6 +98,11 @@ Notes:
 - Rendering uses wgpu; you need a Vulkan-capable driver (any reasonably
   recent Intel/AMD/NVIDIA driver, or `mesa-vulkan-drivers` + `lavapipe` on
   VMs).
+
+The Linux CI job (Ubuntu) builds the shim, runs `moon test` and links the
+examples on every push. Note for contributors: MoonBit resolves the static
+archiver relative to the `cc` setting in `moon.pkg`, which is why
+`tools/ar` exists as a sibling of `tools/mooncc.sh` — don't remove it.
 
 ### Using the package in your own project
 

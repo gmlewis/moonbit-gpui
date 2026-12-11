@@ -1,0 +1,5 @@
+#!/bin/sh
+# Sibling of mooncc.sh. MoonBit's native backend derives the archiver path
+# from the `cc` path in moon.pkg (same directory, filename `ar`), so this
+# indirection simply forwards to the system archiver.
+exec ar "$@"
