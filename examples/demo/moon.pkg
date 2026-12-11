@@ -1,0 +1,13 @@
+import {
+  "gmlewis/gpui",
+}
+
+options(
+  link: {
+    "native": {
+      "cc-link-flags": "-Lnative/gpui_shim/target/release -lgpui_shim -framework ApplicationServices -framework CoreFoundation -framework CoreVideo -framework Carbon -framework Security -framework CoreGraphics -framework AppKit -framework QuartzCore -framework Foundation -framework Metal -framework OpenGL -framework SystemConfiguration -lobjc -liconv -lc -lm",
+    },
+  },
+)
+
+pkgtype(kind: "executable")

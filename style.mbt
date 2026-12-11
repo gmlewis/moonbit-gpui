@@ -1,0 +1,373 @@
+// GPUI style values, serialized as JSON for the native shim.
+
+///|
+/// A set of GPUI style properties.
+pub struct Style {
+  props : Map[String, @json.Json]
+}
+
+///|
+/// An empty style.
+pub fn Style::new() -> Style {
+  { props: Map([]), }
+}
+
+///|
+/// Sets one raw property.
+pub fn Style::set(self : Style, key : String, value : @json.Json) -> Unit {
+  self.props.set(key, value)
+}
+
+///|
+/// Sets a pixel value.
+pub fn Style::px(self : Style, key : String, value : Int32) -> Unit {
+  self.set(key, @json.Json::number(value.to_double()))
+}
+
+///|
+/// Sets a floating-point value.
+pub fn Style::num(self : Style, key : String, value : Double) -> Unit {
+  self.set(key, @json.Json::number(value))
+}
+
+///|
+/// Sets a string value.
+pub fn Style::text(self : Style, key : String, value : String) -> Unit {
+  self.set(key, @json.Json::string(value))
+}
+
+///|
+/// Sets a percentage dimension.
+pub fn Style::percent(self : Style, key : String, value : Double) -> Unit {
+  self.text(key, value.to_string() + "%")
+}
+
+///|
+pub fn Style::padding(self : Style, value : Int32) -> Unit {
+  self.px("padding", value)
+}
+
+///|
+pub fn Style::padding_x(self : Style, value : Int32) -> Unit {
+  self.px("paddingX", value)
+}
+
+///|
+pub fn Style::padding_y(self : Style, value : Int32) -> Unit {
+  self.px("paddingY", value)
+}
+
+///|
+pub fn Style::padding_top(self : Style, value : Int32) -> Unit {
+  self.px("paddingTop", value)
+}
+
+///|
+pub fn Style::padding_right(self : Style, value : Int32) -> Unit {
+  self.px("paddingRight", value)
+}
+
+///|
+pub fn Style::padding_bottom(self : Style, value : Int32) -> Unit {
+  self.px("paddingBottom", value)
+}
+
+///|
+pub fn Style::padding_left(self : Style, value : Int32) -> Unit {
+  self.px("paddingLeft", value)
+}
+
+///|
+pub fn Style::margin(self : Style, value : Int32) -> Unit {
+  self.px("margin", value)
+}
+
+///|
+pub fn Style::margin_x(self : Style, value : Int32) -> Unit {
+  self.px("marginX", value)
+}
+
+///|
+pub fn Style::margin_y(self : Style, value : Int32) -> Unit {
+  self.px("marginY", value)
+}
+
+///|
+pub fn Style::margin_top(self : Style, value : Int32) -> Unit {
+  self.px("marginTop", value)
+}
+
+///|
+pub fn Style::margin_bottom(self : Style, value : Int32) -> Unit {
+  self.px("marginBottom", value)
+}
+
+///|
+pub fn Style::gap(self : Style, value : Int32) -> Unit {
+  self.px("gap", value)
+}
+
+///|
+pub fn Style::row_gap(self : Style, value : Int32) -> Unit {
+  self.px("rowGap", value)
+}
+
+///|
+pub fn Style::column_gap(self : Style, value : Int32) -> Unit {
+  self.px("columnGap", value)
+}
+
+///|
+pub fn Style::width(self : Style, value : Int32) -> Unit {
+  self.px("width", value)
+}
+
+///|
+pub fn Style::height(self : Style, value : Int32) -> Unit {
+  self.px("height", value)
+}
+
+///|
+pub fn Style::width_percent(self : Style, value : Double) -> Unit {
+  self.percent("width", value)
+}
+
+///|
+pub fn Style::height_percent(self : Style, value : Double) -> Unit {
+  self.percent("height", value)
+}
+
+///|
+pub fn Style::width_full(self : Style) -> Unit {
+  self.text("width", "100%")
+}
+
+///|
+pub fn Style::height_full(self : Style) -> Unit {
+  self.text("height", "100%")
+}
+
+///|
+pub fn Style::min_width(self : Style, value : Int32) -> Unit {
+  self.px("minWidth", value)
+}
+
+///|
+pub fn Style::min_height(self : Style, value : Int32) -> Unit {
+  self.px("minHeight", value)
+}
+
+///|
+pub fn Style::max_width(self : Style, value : Int32) -> Unit {
+  self.px("maxWidth", value)
+}
+
+///|
+pub fn Style::max_height(self : Style, value : Int32) -> Unit {
+  self.px("maxHeight", value)
+}
+
+///|
+pub fn Style::flex_grow(self : Style, value : Double) -> Unit {
+  self.num("flexGrow", value)
+}
+
+///|
+pub fn Style::flex_shrink(self : Style, value : Double) -> Unit {
+  self.num("flexShrink", value)
+}
+
+///|
+pub fn Style::flex_basis(self : Style, value : Int32) -> Unit {
+  self.px("flexBasis", value)
+}
+
+///|
+pub fn Style::flex_row(self : Style) -> Unit {
+  self.text("display", "flex")
+  self.text("flexDirection", "row")
+}
+
+///|
+pub fn Style::flex_col(self : Style) -> Unit {
+  self.text("display", "flex")
+  self.text("flexDirection", "column")
+}
+
+///|
+pub fn Style::flex_wrap(self : Style) -> Unit {
+  self.text("flexWrap", "wrap")
+}
+
+///|
+pub fn Style::items_center(self : Style) -> Unit {
+  self.text("alignItems", "center")
+}
+
+///|
+pub fn Style::items_start(self : Style) -> Unit {
+  self.text("alignItems", "start")
+}
+
+///|
+pub fn Style::items_end(self : Style) -> Unit {
+  self.text("alignItems", "end")
+}
+
+///|
+pub fn Style::justify_center(self : Style) -> Unit {
+  self.text("justifyContent", "center")
+}
+
+///|
+pub fn Style::justify_start(self : Style) -> Unit {
+  self.text("justifyContent", "start")
+}
+
+///|
+pub fn Style::justify_end(self : Style) -> Unit {
+  self.text("justifyContent", "end")
+}
+
+///|
+pub fn Style::justify_between(self : Style) -> Unit {
+  self.text("justifyContent", "between")
+}
+
+///|
+pub fn Style::bg(self : Style, color : String) -> Unit {
+  self.text("backgroundColor", color)
+}
+
+///|
+pub fn Style::color(self : Style, color : String) -> Unit {
+  self.text("color", color)
+}
+
+///|
+pub fn Style::border(self : Style, width : Int32, color : String) -> Unit {
+  self.px("borderWidth", width)
+  self.text("borderColor", color)
+  self.text("borderStyle", "solid")
+}
+
+///|
+pub fn Style::border_dashed(self : Style) -> Unit {
+  self.text("borderStyle", "dashed")
+}
+
+///|
+pub fn Style::rounded(self : Style, radius : Int32) -> Unit {
+  self.px("borderRadius", radius)
+}
+
+///|
+pub fn Style::shadow(self : Style, preset : String) -> Unit {
+  self.text("shadow", preset)
+}
+
+///|
+pub fn Style::opacity(self : Style, value : Double) -> Unit {
+  self.num("opacity", value)
+}
+
+///|
+pub fn Style::overflow_y_scroll(self : Style) -> Unit {
+  self.text("overflowY", "scroll")
+}
+
+///|
+pub fn Style::overflow_x_scroll(self : Style) -> Unit {
+  self.text("overflowX", "scroll")
+}
+
+///|
+pub fn Style::overflow_hidden(self : Style) -> Unit {
+  self.text("overflow", "hidden")
+}
+
+///|
+pub fn Style::absolute(self : Style) -> Unit {
+  self.text("position", "absolute")
+}
+
+///|
+pub fn Style::relative(self : Style) -> Unit {
+  self.text("position", "relative")
+}
+
+///|
+pub fn Style::top(self : Style, value : Int32) -> Unit {
+  self.px("top", value)
+}
+
+///|
+pub fn Style::right(self : Style, value : Int32) -> Unit {
+  self.px("right", value)
+}
+
+///|
+pub fn Style::bottom(self : Style, value : Int32) -> Unit {
+  self.px("bottom", value)
+}
+
+///|
+pub fn Style::left(self : Style, value : Int32) -> Unit {
+  self.px("left", value)
+}
+
+///|
+pub fn Style::font_size(self : Style, value : Int32) -> Unit {
+  self.px("fontSize", value)
+}
+
+///|
+pub fn Style::font_weight(self : Style, value : Int32) -> Unit {
+  self.px("fontWeight", value)
+}
+
+///|
+pub fn Style::line_height(self : Style, value : Int32) -> Unit {
+  self.px("lineHeight", value)
+}
+
+///|
+pub fn Style::text_center(self : Style) -> Unit {
+  self.text("textAlign", "center")
+}
+
+///|
+pub fn Style::text_right(self : Style) -> Unit {
+  self.text("textAlign", "right")
+}
+
+///|
+pub fn Style::ellipsis(self : Style) -> Unit {
+  self.set("textEllipsis", @json.Json::boolean(true))
+}
+
+///|
+pub fn Style::cursor_pointer(self : Style) -> Unit {
+  self.text("cursor", "pointer")
+}
+
+///|
+pub fn Style::hover_bg(self : Style, color : String) -> Unit {
+  self.text("hoverBackground", color)
+}
+
+///|
+pub fn Style::hover_color(self : Style, color : String) -> Unit {
+  self.text("hoverColor", color)
+}
+
+///|
+pub fn Style::active_bg(self : Style, color : String) -> Unit {
+  self.text("activeBackground", color)
+}
+
+///|
+/// Serializes the style for the native shim.
+pub fn Style::to_json(self : Style) -> @json.Json {
+  @json.Json::object(self.props)
+}

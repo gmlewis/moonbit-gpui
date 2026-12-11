@@ -1,3 +1,5 @@
 #!/bin/bash -ex
-moon fmt && moon info
-moon test -j 12 --deny-warn
+
+cd "$(dirname "$0")"
+./build.sh
+moon test -j 12 --target native --deny-warn

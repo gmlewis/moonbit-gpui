@@ -1,0 +1,11 @@
+[package]
+name = "gpui_shim"
+version = "0.1.0"
+edition = "2021"
+
+[lib]
+crate-type = ["staticlib"]
+
+[dependencies]
+gpui = { version = "0.2.2", default-features = false, features = ["runtime_shaders", "font-kit"] }
+serde_json = "1"

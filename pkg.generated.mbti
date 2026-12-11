@@ -1,0 +1,231 @@
+// Generated using `moon info`, DON'T EDIT IT
+package "gmlewis/gpui"
+
+import {
+  "moonbitlang/core/json",
+}
+
+// Values
+pub fn after(UInt64, Int64) -> Unit
+
+pub fn close_window() -> Unit
+
+pub fn column(Array[Node]) -> Node
+
+pub fn div() -> Node
+
+pub fn el(String) -> Node
+
+pub fn minimize() -> Unit
+
+pub fn quit() -> Unit
+
+pub fn row(Array[Node]) -> Node
+
+pub fn run(() -> Node, (Event) -> Unit, title? : String, width? : Int32, height? : Int32) -> Unit
+
+pub fn set_title(String) -> Unit
+
+pub fn spacer() -> Node
+
+pub fn text(String) -> Node
+
+pub fn text_view(String) -> Node
+
+pub fn toggle_fullscreen() -> Unit
+
+// Errors
+
+// Types and methods
+pub struct Event {
+  id : String
+  type_ : String
+  key : String
+  key_char : String
+  button : Int32
+  x : Double
+  y : Double
+  delta_x : Double
+  delta_y : Double
+  hovered : Bool
+  shift : Bool
+  ctrl : Bool
+  alt : Bool
+  cmd : Bool
+  timer_id : Int64
+}
+pub fn Event::command(Self) -> Bool
+pub fn Event::from_json(String) -> Self
+pub fn Event::kind(Self) -> String
+pub fn Event::target(Self) -> String
+
+pub struct Node {
+  kind : NodeKind
+  tag : String
+  value : String
+  mut style : Style
+  events : Array[(String, (Event) -> Unit)]
+  children : Array[Node]
+}
+pub fn Node::absolute(Self) -> Self
+pub fn Node::active_bg(Self, String) -> Self
+pub fn Node::basis(Self, Int32) -> Self
+pub fn Node::bg(Self, String) -> Self
+pub fn Node::border(Self, Int32, String) -> Self
+pub fn Node::border_dashed(Self) -> Self
+pub fn Node::bottom(Self, Int32) -> Self
+pub fn Node::child(Self, Self) -> Self
+pub fn Node::children(Self, Array[Self]) -> Self
+pub fn Node::column_gap(Self, Int32) -> Self
+pub fn Node::cursor_pointer(Self) -> Self
+pub fn Node::ellipsis(Self) -> Self
+pub fn Node::flex_col(Self) -> Self
+pub fn Node::flex_row(Self) -> Self
+pub fn Node::flex_wrap(Self) -> Self
+pub fn Node::font_weight(Self, Int32) -> Self
+pub fn Node::gap(Self, Int32) -> Self
+pub fn Node::grow(Self, Double) -> Self
+pub fn Node::h(Self, Int32) -> Self
+pub fn Node::h_full(Self) -> Self
+pub fn Node::h_percent(Self, Double) -> Self
+pub fn Node::hover_bg(Self, String) -> Self
+pub fn Node::hover_color(Self, String) -> Self
+pub fn Node::items_center(Self) -> Self
+pub fn Node::items_end(Self) -> Self
+pub fn Node::items_start(Self) -> Self
+pub fn Node::justify_between(Self) -> Self
+pub fn Node::justify_center(Self) -> Self
+pub fn Node::justify_end(Self) -> Self
+pub fn Node::justify_start(Self) -> Self
+pub fn Node::left(Self, Int32) -> Self
+pub fn Node::line_height(Self, Int32) -> Self
+pub fn Node::m(Self, Int32) -> Self
+pub fn Node::max_h(Self, Int32) -> Self
+pub fn Node::max_w(Self, Int32) -> Self
+pub fn Node::mb(Self, Int32) -> Self
+pub fn Node::min_h(Self, Int32) -> Self
+pub fn Node::min_w(Self, Int32) -> Self
+pub fn Node::mt(Self, Int32) -> Self
+pub fn Node::mx(Self, Int32) -> Self
+pub fn Node::my(Self, Int32) -> Self
+pub fn Node::on(Self, String, (Event) -> Unit) -> Self
+pub fn Node::on_click(Self, (Event) -> Unit) -> Self
+pub fn Node::on_hover(Self, (Event) -> Unit) -> Self
+pub fn Node::on_key_down(Self, (Event) -> Unit) -> Self
+pub fn Node::on_key_up(Self, (Event) -> Unit) -> Self
+pub fn Node::on_mouse_down(Self, (Event) -> Unit) -> Self
+pub fn Node::on_mouse_move(Self, (Event) -> Unit) -> Self
+pub fn Node::on_mouse_up(Self, (Event) -> Unit) -> Self
+pub fn Node::on_scroll(Self, (Event) -> Unit) -> Self
+pub fn Node::opacity(Self, Double) -> Self
+pub fn Node::overflow_hidden(Self) -> Self
+pub fn Node::overflow_x_scroll(Self) -> Self
+pub fn Node::overflow_y_scroll(Self) -> Self
+pub fn Node::p(Self, Int32) -> Self
+pub fn Node::pb(Self, Int32) -> Self
+pub fn Node::pl(Self, Int32) -> Self
+pub fn Node::pr(Self, Int32) -> Self
+pub fn Node::pt(Self, Int32) -> Self
+pub fn Node::px(Self, Int32) -> Self
+pub fn Node::py(Self, Int32) -> Self
+pub fn Node::relative(Self) -> Self
+pub fn Node::right(Self, Int32) -> Self
+pub fn Node::rounded(Self, Int32) -> Self
+pub fn Node::row_gap(Self, Int32) -> Self
+pub fn Node::shadow(Self, String) -> Self
+pub fn Node::shrink(Self, Double) -> Self
+pub fn Node::style(Self, Style) -> Self
+pub fn Node::style_key(Self, String, @json.Json) -> Self
+pub fn Node::text_center(Self) -> Self
+pub fn Node::text_color(Self, String) -> Self
+pub fn Node::text_right(Self) -> Self
+pub fn Node::text_size(Self, Int32) -> Self
+pub fn Node::to_json(Self, Map[String, (Event) -> Unit], String) -> @json.Json
+pub fn Node::top(Self, Int32) -> Self
+pub fn Node::w(Self, Int32) -> Self
+pub fn Node::w_full(Self) -> Self
+pub fn Node::w_percent(Self, Double) -> Self
+
+pub enum NodeKind {
+  Element
+  Text
+}
+
+pub struct Style {
+  props : Map[String, @json.Json]
+}
+pub fn Style::absolute(Self) -> Unit
+pub fn Style::active_bg(Self, String) -> Unit
+pub fn Style::bg(Self, String) -> Unit
+pub fn Style::border(Self, Int32, String) -> Unit
+pub fn Style::border_dashed(Self) -> Unit
+pub fn Style::bottom(Self, Int32) -> Unit
+pub fn Style::color(Self, String) -> Unit
+pub fn Style::column_gap(Self, Int32) -> Unit
+pub fn Style::cursor_pointer(Self) -> Unit
+pub fn Style::ellipsis(Self) -> Unit
+pub fn Style::flex_basis(Self, Int32) -> Unit
+pub fn Style::flex_col(Self) -> Unit
+pub fn Style::flex_grow(Self, Double) -> Unit
+pub fn Style::flex_row(Self) -> Unit
+pub fn Style::flex_shrink(Self, Double) -> Unit
+pub fn Style::flex_wrap(Self) -> Unit
+pub fn Style::font_size(Self, Int32) -> Unit
+pub fn Style::font_weight(Self, Int32) -> Unit
+pub fn Style::gap(Self, Int32) -> Unit
+pub fn Style::height(Self, Int32) -> Unit
+pub fn Style::height_full(Self) -> Unit
+pub fn Style::height_percent(Self, Double) -> Unit
+pub fn Style::hover_bg(Self, String) -> Unit
+pub fn Style::hover_color(Self, String) -> Unit
+pub fn Style::items_center(Self) -> Unit
+pub fn Style::items_end(Self) -> Unit
+pub fn Style::items_start(Self) -> Unit
+pub fn Style::justify_between(Self) -> Unit
+pub fn Style::justify_center(Self) -> Unit
+pub fn Style::justify_end(Self) -> Unit
+pub fn Style::justify_start(Self) -> Unit
+pub fn Style::left(Self, Int32) -> Unit
+pub fn Style::line_height(Self, Int32) -> Unit
+pub fn Style::margin(Self, Int32) -> Unit
+pub fn Style::margin_bottom(Self, Int32) -> Unit
+pub fn Style::margin_top(Self, Int32) -> Unit
+pub fn Style::margin_x(Self, Int32) -> Unit
+pub fn Style::margin_y(Self, Int32) -> Unit
+pub fn Style::max_height(Self, Int32) -> Unit
+pub fn Style::max_width(Self, Int32) -> Unit
+pub fn Style::min_height(Self, Int32) -> Unit
+pub fn Style::min_width(Self, Int32) -> Unit
+pub fn Style::new() -> Self
+pub fn Style::num(Self, String, Double) -> Unit
+pub fn Style::opacity(Self, Double) -> Unit
+pub fn Style::overflow_hidden(Self) -> Unit
+pub fn Style::overflow_x_scroll(Self) -> Unit
+pub fn Style::overflow_y_scroll(Self) -> Unit
+pub fn Style::padding(Self, Int32) -> Unit
+pub fn Style::padding_bottom(Self, Int32) -> Unit
+pub fn Style::padding_left(Self, Int32) -> Unit
+pub fn Style::padding_right(Self, Int32) -> Unit
+pub fn Style::padding_top(Self, Int32) -> Unit
+pub fn Style::padding_x(Self, Int32) -> Unit
+pub fn Style::padding_y(Self, Int32) -> Unit
+pub fn Style::percent(Self, String, Double) -> Unit
+pub fn Style::px(Self, String, Int32) -> Unit
+pub fn Style::relative(Self) -> Unit
+pub fn Style::right(Self, Int32) -> Unit
+pub fn Style::rounded(Self, Int32) -> Unit
+pub fn Style::row_gap(Self, Int32) -> Unit
+pub fn Style::set(Self, String, @json.Json) -> Unit
+pub fn Style::shadow(Self, String) -> Unit
+pub fn Style::text(Self, String, String) -> Unit
+pub fn Style::text_center(Self) -> Unit
+pub fn Style::text_right(Self) -> Unit
+pub fn Style::to_json(Self) -> @json.Json
+pub fn Style::top(Self, Int32) -> Unit
+pub fn Style::width(Self, Int32) -> Unit
+pub fn Style::width_full(Self) -> Unit
+pub fn Style::width_percent(Self, Double) -> Unit
+
+// Type aliases
+
+// Traits
