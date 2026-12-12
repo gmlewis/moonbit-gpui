@@ -106,11 +106,21 @@ archiver relative to the `cc` setting in `moon.pkg`, which is why
 
 ### Using the package in your own project
 
-Import the module and point the native linker at the shim via
-`tools/mooncc.sh` (see [`examples/demo/moon.pkg`](examples/demo/moon.pkg));
-the script adds the right `-L`/`-l` flags for your OS when MoonBit links the
-final binary. You can also inline the flags yourself — see the script for the
-macOS and Linux sets.
+Run `moon add gmlewis/gpui`, then in your executable package's `moon.pkg`:
+
+```
+options(
+  link: { "native": { "cc": ".mooncakes/gmlewis/gpui/tools/mooncc.sh" } },
+)
+```
+
+No environment variables or sibling checkouts are needed. The first link
+builds the Rust shim from the source shipped in this package and caches it per
+user (`~/Library/Caches/moonbit-gpui` on macOS, `~/.cache/moonbit-gpui` on
+Linux); that takes several minutes and needs `cargo` (<https://rustup.rs>).
+Later builds reuse the cache. The script also adds the right `-L`/`-l` flags
+for your OS. Optional overrides: `MOONBIT_GPUI_SHIM` (a prebuilt
+`libgpui_shim.a` or its directory) and `MOONBIT_GPUI_CACHE` (cache location).
 
 A minimal app:
 
@@ -712,8 +722,8 @@ carries Open… (⌘O), Save (⌘S), Save As… (⇧⌘S) and Quit (⌘Q).
   Displays report id and bounds only.
 - GPUI elements are rebuilt each frame; stable element ids carry interaction,
   focus, scrolling and animation state.
-- The static library path baked into `tools/mooncc.sh` is relative to this
-  repository. A published app must point `cc` at its own copy of the shim.
+- `tools/mooncc.sh` builds the shim into a per-user cache on first use, so
+  the first link of a new app takes several minutes.
 - IME behavior depends on the platform input method installed on the machine.
 - Font features are limited to disabling `calt` ligatures; arbitrary OpenType
   feature tags are not exposed.
