@@ -1,6 +1,6 @@
 ///|
 /// `version` is on a line by itself so tools can automatically bump it.
-let version = "0.1.0"
+let version = "0.1.1"
 
 ///|
 /// Return the library version string, kept in sync with `moon.mod` by release tooling.
