@@ -114,10 +114,9 @@ options(
 )
 ```
 
-No environment variables or sibling checkouts are needed. The first link
-builds the Rust shim from the source shipped in this package and caches it per
-user (`~/Library/Caches/moonbit-gpui` on macOS, `~/.cache/moonbit-gpui` on
-Linux); that takes several minutes and needs `cargo` (<https://rustup.rs>).
+The first link builds the Rust shim from the source shipped in this package
+and caches it per user (`~/Library/Caches/moonbit-gpui` on macOS,
+`~/.cache/moonbit-gpui` on Linux); that takes several minutes and needs `cargo` (<https://rustup.rs>).
 Later builds reuse the cache. The script also adds the right `-L`/`-l` flags
 for your OS. Optional overrides: `MOONBIT_GPUI_SHIM` (a prebuilt
 `libgpui_shim.a` or its directory) and `MOONBIT_GPUI_CACHE` (cache location).
