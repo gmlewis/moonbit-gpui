@@ -102,6 +102,23 @@ thread_local! {
     static CLIPBOARD: RefCell<String> = const { RefCell::new(String::new()) };
 }
 
+/// Geometry needed to capture a native window on macOS.
+#[cfg(target_os = "macos")]
+#[derive(Clone, Copy)]
+struct CaptureMetrics {
+    window_number: i64,
+    content_height: f64,
+    content_origin_x: f64,
+    titlebar_height: f64,
+    scale: f64,
+}
+
+#[cfg(target_os = "macos")]
+thread_local! {
+    static WINDOW_CAPTURE: RefCell<HashMap<u64, CaptureMetrics>> =
+        RefCell::new(HashMap::new());
+}
+
 /// Sets the window id that callbacks and events belong to, restoring it on drop.
 struct WindowCtx(u64);
 
@@ -142,6 +159,67 @@ fn active_window_id(cx: &App) -> u64 {
         .and_then(window_id_for_handle)
         .unwrap_or_else(current_window)
 }
+
+#[cfg(target_os = "macos")]
+unsafe fn capture_metrics_from_ns_view(
+    ns_view: *mut c_void,
+    fallback_scale: f64,
+) -> Option<CaptureMetrics> {
+    if ns_view.is_null() {
+        return None;
+    }
+    let view = &*(ns_view as *const objc2_app_kit::NSView);
+    let window = view.window()?;
+    let number = window.windowNumber();
+    if number == 0 {
+        return None;
+    }
+    let frame = window.frame();
+    let content_rect = window.contentRectForFrameRect(frame);
+    let scale = {
+        let value = window.backingScaleFactor() as f64;
+        if value > 0.0 {
+            value
+        } else if fallback_scale > 0.0 {
+            fallback_scale
+        } else {
+            1.0
+        }
+    };
+    let frame_height = frame.size.height;
+    let content_height = content_rect.size.height;
+    let content_origin_x = content_rect.origin.x - frame.origin.x;
+    let content_top = content_rect.origin.y - frame.origin.y + content_height;
+    let titlebar_height = (frame_height - content_top).max(0.0);
+    Some(CaptureMetrics {
+        window_number: number as i64,
+        content_height,
+        content_origin_x,
+        titlebar_height,
+        scale,
+    })
+}
+
+#[cfg(target_os = "macos")]
+fn refresh_capture_metrics(window_id: u64, window: &Window) {
+    use raw_window_handle::RawWindowHandle;
+    let Ok(handle) = raw_window_handle::HasWindowHandle::window_handle(&*window) else {
+        return;
+    };
+    if let RawWindowHandle::AppKit(appkit) = handle.as_raw() {
+        let scale = window.scale_factor() as f64;
+        if let Some(metrics) =
+            unsafe { capture_metrics_from_ns_view(appkit.ns_view.as_ptr(), scale) }
+        {
+            WINDOW_CAPTURE.with(|map| {
+                map.borrow_mut().insert(window_id, metrics);
+            });
+        }
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+fn refresh_capture_metrics(_window_id: u64, _window: &Window) {}
 
 /// A native prompt waiting for its turn. `Window::prompt` panics if a second
 /// dialog is raised while one is up, so each window shows one at a time.
@@ -3469,6 +3547,7 @@ impl Render for Root {
                 state.scale = window.scale_factor();
             }
         });
+        refresh_capture_metrics(window_id, window);
         if let Some(previous) = self.last_bounds {
             if previous.size != bounds.size {
                 dispatch_event(
@@ -4680,6 +4759,126 @@ fn start_application(
             cx.activate(true);
         });
     0
+}
+
+fn png_dimensions(bytes: &[u8]) -> Option<(u32, u32)> {
+    if bytes.len() < 24 {
+        return None;
+    }
+    if !bytes.starts_with(&[0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a]) {
+        return None;
+    }
+    if &bytes[12..16] != b"IHDR" {
+        return None;
+    }
+    let width = u32::from_be_bytes([bytes[16], bytes[17], bytes[18], bytes[19]]);
+    let height = u32::from_be_bytes([bytes[20], bytes[21], bytes[22], bytes[23]]);
+    if width == 0 || height == 0 {
+        return None;
+    }
+    Some((width, height))
+}
+
+#[cfg(target_os = "macos")]
+fn capture_window_png_impl(path: &str) -> Value {
+    let id = current_window();
+    let metrics = WINDOW_CAPTURE.with(|map| {
+        let map = map.borrow();
+        map.get(&id).copied().or_else(|| {
+            if id == 0 && map.len() == 1 {
+                map.values().next().copied()
+            } else {
+                None
+            }
+        })
+    });
+    let Some(metrics) = metrics else {
+        return json!({
+            "ok": false,
+            "error": "no active GPUI window to capture",
+        });
+    };
+    let _ = std::fs::remove_file(path);
+    let status = match std::process::Command::new("screencapture")
+        .arg("-l")
+        .arg(metrics.window_number.to_string())
+        .arg("-o")
+        .arg("-x")
+        .arg(path)
+        .status()
+    {
+        Ok(status) => status,
+        Err(error) => {
+            return json!({
+                "ok": false,
+                "error": format!("failed to run screencapture: {error}"),
+            });
+        }
+    };
+    if !status.success() {
+        return json!({
+            "ok": false,
+            "error": format!("screencapture exited with {status}"),
+        });
+    }
+    let bytes = match std::fs::read(path) {
+        Ok(bytes) => bytes,
+        Err(error) => {
+            return json!({
+                "ok": false,
+                "error": format!("failed to read captured PNG: {error}"),
+            });
+        }
+    };
+    let Some((width, height)) = png_dimensions(&bytes) else {
+        return json!({
+            "ok": false,
+            "error": "screencapture did not produce a valid PNG",
+        });
+    };
+    let scale = if metrics.scale > 0.0 {
+        metrics.scale
+    } else {
+        1.0
+    };
+    let mut content_origin_y = (height as f64) / scale - metrics.content_height;
+    if content_origin_y < 0.0 {
+        content_origin_y = metrics.titlebar_height;
+    }
+    if content_origin_y < 0.0 {
+        content_origin_y = 0.0;
+    }
+    let content_origin_x = metrics.content_origin_x.max(0.0);
+    json!({
+        "ok": true,
+        "width": width as i64,
+        "height": height as i64,
+        "scale": scale,
+        "contentOriginX": content_origin_x,
+        "contentOriginY": content_origin_y,
+    })
+}
+
+#[cfg(not(target_os = "macos"))]
+fn capture_window_png_impl(_path: &str) -> Value {
+    json!({
+        "ok": false,
+        "error": "capture_window_png is only implemented on macOS",
+    })
+}
+
+#[no_mangle]
+pub extern "C" fn gpui_capture_window_png(path: *const u8) -> *mut u8 {
+    let path = bytes_string(path);
+    let response = if path.is_empty() {
+        json!({
+            "ok": false,
+            "error": "capture_window_png requires a file path",
+        })
+    } else {
+        capture_window_png_impl(&path)
+    };
+    make_mbt_bytes(&response.to_string())
 }
 
 #[no_mangle]

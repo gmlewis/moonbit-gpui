@@ -222,3 +222,7 @@ extern "C" fn gpui_editor_undo_ffi(id : Bytes) = "gpui_editor_undo"
 ///|
 #borrow(id)
 extern "C" fn gpui_editor_redo_ffi(id : Bytes) = "gpui_editor_redo"
+
+///|
+#borrow(path)
+extern "C" fn gpui_capture_window_png_ffi(path : Bytes) -> Bytes = "gpui_capture_window_png"

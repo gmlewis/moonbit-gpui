@@ -2,3 +2,9 @@ import {
   "moonbitlang/core/encoding/utf8",
   "moonbitlang/core/json",
 }
+
+options(
+  link: { "native": { "cc": "tools/mooncc.sh" } },
+)
+
+pkgtype(kind: "foreign_library")

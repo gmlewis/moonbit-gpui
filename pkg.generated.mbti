@@ -46,6 +46,8 @@ pub fn canvas_rect(Double, Double, Double, Double, String, radius? : Double) -> 
 
 pub fn canvas_text(Double, Double, String, String, size? : Double) -> CanvasOp
 
+pub fn capture_window_png(String) -> Result[CaptureInfo, String]
+
 pub fn close_window() -> Unit
 
 pub fn close_window_id(Int64) -> Unit
@@ -128,6 +130,8 @@ pub fn open_window(RunOptions) -> Unit
 
 pub fn paragraph(String) -> Node
 
+pub fn parse_hex_color(String) -> (Int32, Int32, Int32, Int32)?
+
 pub fn path_arc(Double, Double, Double, Bool, Bool, Double, Double) -> @json.Json
 
 pub fn path_close() -> @json.Json
@@ -146,11 +150,15 @@ pub fn prompt(PromptLevel, String, String, Array[String], Int64) -> Unit
 
 pub fn quit() -> Unit
 
+pub fn rasterize_paths(Array[CanvasPath], Int32, Int32, bg? : String, supersample? : Int32, stroke_scale? : Double) -> RasterImage
+
 pub fn read_clipboard() -> String
 
 pub fn request_clipboard() -> Unit
 
 pub fn resize_window(Int32, Int32) -> Unit
+
+pub fn rounded_rect_coverage(Int32, Int32, Int32, Int32, Double) -> Double
 
 pub fn row(Array[Node]) -> Node
 
@@ -290,6 +298,14 @@ pub struct CanvasPath {
   stroke : String
   width : Double
   dash : Array[Double]
+}
+
+pub(all) struct CaptureInfo {
+  width : Int32
+  height : Int32
+  scale : Double
+  content_origin_x : Double
+  content_origin_y : Double
 }
 
 pub(all) enum ColorSpace {
@@ -623,6 +639,12 @@ pub(all) enum PromptLevel {
   Critical
 }
 pub fn PromptLevel::as_str(Self) -> String
+
+pub(all) struct RasterImage {
+  width : Int32
+  height : Int32
+  rgba : FixedArray[Byte]
+}
 
 pub(all) enum ResizeEdge {
   Top

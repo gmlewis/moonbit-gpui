@@ -107,6 +107,12 @@ argument); `i32/i64/f64` map directly; `i32` is used for booleans (0 = false).
 | `gpui_close_window_id` | `(id: i64)` | Close a specific window. |
 | `gpui_quit` | `()` | Quit the application. |
 
+### Window capture
+
+| Symbol | Signature | Purpose |
+| --- | --- | --- |
+| `gpui_capture_window_png` | `(path: Bytes) -> Bytes` | Capture the active window to a PNG at `path` (macOS only; `screencapture -l <windowNumber> -o -x`). Returns JSON `{"ok":true,"width":1280,"height":900,"scale":2.0,"contentOriginX":0.0,"contentOriginY":28.0}` on success, or `{"ok":false,"error":"..."}` on failure (no active window, non-macOS, or capture failure). `width`/`height` are the exact PNG pixel dimensions, `scale` the window backing scale factor, and `contentOriginX`/`contentOriginY` the logical offset of GPUI's `(0, 0)` viewport inside the captured PNG so `node_bounds` can be mapped with `(bounds + origin) * scale`. Called on the UI thread; does not hold any `RefCell` borrow while `screencapture` runs. |
+
 ### Timers and animation clocks
 
 | Symbol | Signature | Purpose |

@@ -1284,3 +1284,83 @@ fn int32_or(fields : Map[String, @json.Json], key : String) -> Int32 {
     _ => 0
   }
 }
+
+///|
+/// Geometry metadata for a captured GPUI window PNG.
+pub(all) struct CaptureInfo {
+  /// Captured PNG width in pixels.
+  width : Int32
+  /// Captured PNG height in pixels.
+  height : Int32
+  /// Backing scale factor (e.g. 2.0 on Retina, 1.0 on non-Retina).
+  scale : Double
+  /// Logical X offset of GPUI's (0, 0) viewport inside the captured PNG.
+  content_origin_x : Double
+  /// Logical Y offset of GPUI's (0, 0) viewport inside the captured PNG.
+  content_origin_y : Double
+}
+
+///|
+/// Capture the active GPUI window to a PNG file at `path`.
+/// Must be called on the UI thread while a window is open (e.g. from a timer
+/// callback after initial layout/paint). Returns `Err(message)` when no
+/// window is open, on non-macOS platforms, or when the capture fails.
+/// The returned `CaptureInfo` lets callers map `@gpui.node_bounds(id)`
+/// directly into captured image pixel coordinates:
+///   px_x = (bounds.x + info.content_origin_x) * info.scale
+///   px_y = (bounds.y + info.content_origin_y) * info.scale
+///   px_w = bounds.width * info.scale
+///   px_h = bounds.height * info.scale
+pub fn capture_window_png(path : String) -> Result[CaptureInfo, String] {
+  let text = @utf8.decode_lossy(gpui_capture_window_png_ffi(@utf8.encode(path)))
+  let json = @json.parse(text) catch {
+    _ => return Err("invalid capture_window_png response")
+  }
+  capture_info_from_json(json)
+}
+
+///|
+fn capture_info_from_json(json : @json.Json) -> Result[CaptureInfo, String] {
+  match json {
+    @json.Json::Object(fields) =>
+      match fields.get("ok") {
+        Some(@json.Json::True) => {
+          let width = match fields.get("width") {
+            Some(@json.Json::Number(value, ..)) => value.to_int()
+            _ => return Err("capture_window_png response is missing width")
+          }
+          let height = match fields.get("height") {
+            Some(@json.Json::Number(value, ..)) => value.to_int()
+            _ => return Err("capture_window_png response is missing height")
+          }
+          let scale = match fields.get("scale") {
+            Some(@json.Json::Number(value, ..)) => value
+            _ => return Err("capture_window_png response is missing scale")
+          }
+          let content_origin_x = match fields.get("contentOriginX") {
+            Some(@json.Json::Number(value, ..)) => value
+            _ =>
+              return Err(
+                "capture_window_png response is missing contentOriginX",
+              )
+          }
+          let content_origin_y = match fields.get("contentOriginY") {
+            Some(@json.Json::Number(value, ..)) => value
+            _ =>
+              return Err(
+                "capture_window_png response is missing contentOriginY",
+              )
+          }
+          Ok({ width, height, scale, content_origin_x, content_origin_y, })
+        }
+        Some(_) | None => {
+          let message = match fields.get("error") {
+            Some(@json.Json::String(text)) => text
+            _ => "capture_window_png failed"
+          }
+          Err(message)
+        }
+      }
+    _ => Err("capture_window_png returned an invalid response")
+  }
+}
