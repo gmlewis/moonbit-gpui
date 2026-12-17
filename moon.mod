@@ -4,7 +4,7 @@
 
 name = "gmlewis/gpui"
 
-version = "0.1.4"
+version = "0.1.5"
 
 preferred_target = "native"
 
